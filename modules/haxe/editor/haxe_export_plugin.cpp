@@ -720,9 +720,10 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 	// with Emscripten into a WebAssembly side module). Any other target would
 	// need another C++ toolchain, which this module does not provide, so it is
 	// refused instead of packaging a library the target cannot load.
-	if (!android && !web && target != host) {
+	const bool ios = target == "iOS";
+	if (!android && !web && !ios && target != host) {
 		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-				vformat("The Haxe library is compiled for the host platform (%s), for Android and for the web, so it cannot be packaged for %s.", host, target));
+				vformat("The Haxe library is compiled for the host platform (%s), for Android, for the web and for iOS, so it cannot be packaged for %s.", host, target));
 		return;
 	}
 
@@ -895,6 +896,33 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 							template_path, p_debug ? "template_debug" : "template_release"));
 			return;
 		}
+	} else if (ios) {
+		String template_path;
+		if (preset.is_valid()) {
+			template_path = preset->get(p_debug ? "custom_template/debug" : "custom_template/release");
+		}
+		if (template_path.strip_edges().is_empty()) {
+			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
+					vformat("This project uses Haxe, but the export preset has no custom %s template, so the stock template is used and it cannot load Haxe scripts. "
+							"Build an iOS template from this engine and set it as the preset's custom template.",
+							p_debug ? "debug" : "release"));
+			return;
+		}
+		if (!FileAccess::exists(template_path)) {
+			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
+					vformat("The custom export template '%s' does not exist.", template_path));
+			return;
+		}
+		if (!template_contains_haxe(template_path)) {
+			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
+					vformat("The export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. "
+							"Build an iOS template from this engine and set it as the preset's custom template.",
+							template_path));
+			return;
+		}
+		if (!check_template_host_abi(platform, template_path, "iOS")) {
+			return;
+		}
 	} else {
 		// The game has to be able to load `.hx` resources, which only a
 		// template built with this module can do.
@@ -1003,6 +1031,28 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		add_shared_object(result.library_path, Vector<String>());
 		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_INFO, TTR("Haxe"),
 				vformat("Packaged the compiled Haxe library for the web ('%s').", result.library_path.get_file()));
+	} else if (ios) {
+		build_progress.step(TTR("Compiling the Haxe library for iOS..."), build_step++);
+		HaxeBuild::Result result = HaxeBuild::build(release, false, false, HaxeProject::IOS_TARGET, String(), build_options);
+		if (!result.success) {
+			String message = vformat("The Haxe project could not be compiled for iOS, so the exported game cannot run its scripts.\n%s", result.message);
+			String errors = format_build_errors(result);
+			if (!errors.is_empty() && !message.contains(errors)) {
+				message += "\n" + errors;
+			}
+			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"), message);
+			return;
+		}
+		if (!FileAccess::exists(result.library_path)) {
+			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
+					vformat("The compiled Haxe static library for iOS is missing at '%s'.", result.library_path));
+			return;
+		}
+		add_apple_embedded_platform_project_static_lib(result.library_path);
+		add_apple_embedded_platform_linker_flags("-force_load $(SRCROOT)/" + result.library_path.get_file());
+		add_apple_embedded_platform_linker_flags("-Wl,-export_dynamic");
+		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_INFO, TTR("Haxe"),
+				vformat("Linked the compiled Haxe static library into the app ('%s').", result.library_path.get_file()));
 	} else {
 		build_progress.step(TTR("Compiling the Haxe library..."), build_step++);
 		HaxeBuild::Result result = HaxeBuild::build(release, false, false, String(), String(), build_options);

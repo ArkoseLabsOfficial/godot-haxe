@@ -87,6 +87,98 @@ jobs:
           name: haxe-editor
           path: bin/godot.linuxbsd.editor.dev.x86_64
 
+  windows-editor:
+    runs-on: windows-latest
+    name: 🪟 Windows editor
+    timeout-minutes: 180
+    env:
+      SCONS_FLAGS: >-
+        dev_mode=yes
+        module_text_server_fb_enabled=yes
+        debug_symbols=no
+      SCONS_CACHE_MSVC_CONFIG: true
+      PYTHONIOENCODING: utf8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: haxe-windows-editor
+        continue-on-error: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} dev_build=yes tests=yes werror=no windows_subsystem=console
+          platform: windows
+          target: editor
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: haxe-windows-editor
+        continue-on-error: true
+
+      - name: Verify the Haxe module is part of the editor
+        shell: bash
+        run: |
+          editor=$(ls bin/godot.windows.editor*.exe | head -n 1)
+          echo "Editor: $editor"
+          count=$(grep -ac HaxeScript "$editor" || true)
+          echo "HaxeScript markers in the editor: $count"
+          test "$count" -ge 1
+
+      - name: Run the Haxe tests
+        shell: bash
+        run: |
+          editor=$(ls bin/godot.windows.editor*.exe | head -n 1)
+          "$editor" --headless --test --test-case="*Haxe*"
+
+  example-compile:
+    runs-on: ubuntu-24.04
+    name: 🧩 Example project compiles
+    needs: [editor-tests]
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup Haxe
+        uses: krdlab/setup-haxe@v1
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Install hxcpp
+        run: |
+          haxelib setup ~/haxelib
+          haxelib install hxcpp --quiet
+
+      - name: Download the editor
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-editor
+          path: bin
+
+      - name: Compile the example
+        run: |
+          chmod +x bin/godot.linuxbsd.editor.dev.x86_64
+          ./bin/godot.linuxbsd.editor.dev.x86_64 --headless --path .github/haxe-example --import
+          ./bin/godot.linuxbsd.editor.dev.x86_64 --headless --path .github/haxe-example --build-solutions
+
+      - name: Verify the example produced a library
+        run: |
+          find .github/haxe-example/.godot/haxe -name '*.dso' -print
+          test -n "$(find .github/haxe-example/.godot/haxe -name '*.dso' -print -quit || true)"
+
   # Export templates from this tree, for every platform the module claims to
   # support. The template files are what carries the language into an exported
   # game, so a template without the module cannot run a Haxe project.
@@ -423,7 +515,7 @@ jobs:
   export-linux:
     runs-on: ubuntu-24.04
     name: 🐧 End-to-end Linux export
-    needs: [tpz]
+    needs: [tpz, example-compile]
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -554,7 +646,7 @@ jobs:
   export-web:
     runs-on: ubuntu-24.04
     name: 🌐 End-to-end web export
-    needs: [tpz]
+    needs: [tpz, example-compile]
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -696,7 +788,7 @@ jobs:
   export-android:
     runs-on: ubuntu-24.04
     name: 🤖 End-to-end Android export
-    needs: [editor-tests, android-templates]
+    needs: [editor-tests, android-templates, example-compile]
     timeout-minutes: 90
     steps:
       - name: Checkout

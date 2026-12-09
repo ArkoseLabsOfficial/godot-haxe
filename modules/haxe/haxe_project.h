@@ -55,9 +55,11 @@ public:
 	 * library has to be linked with `-pthread` as well. */
 	static const char *const WEB_TARGET;
 	static const char *const WEB_THREADS_TARGET;
+	static const char *const IOS_TARGET;
 	static bool is_web_target(const String &p_abi);
 	/* Whether this web target is the shared-memory (threads) variant. */
 	static bool is_web_threads_target(const String &p_abi);
+	static bool is_ios_target(const String &p_abi);
 
 	// Settings names.
 	static const char *SETTING_SOURCE_DIR;
@@ -73,7 +75,28 @@ public:
 	static const char *SETTING_DCE;
 	static const char *SETTING_ALLOW_GLOBAL_HAXELIB;
 	static const char *SETTING_BUILD_ON_RUN;
+	static const char *SETTING_RELOAD_ON_SAVE;
 	static const char *SETTING_DEBUG_SYMBOLS;
+
+	enum ExternalEditor {
+		EXTERNAL_EDITOR_NONE,
+		EXTERNAL_EDITOR_VSCODE,
+		EXTERNAL_EDITOR_RIDER,
+		EXTERNAL_EDITOR_CUSTOM,
+	};
+	static const char *SETTING_EXTERNAL_EDITOR;
+	static const char *SETTING_CUSTOM_EXEC_PATH;
+	static const char *SETTING_CUSTOM_EXEC_ARGS;
+	static ExternalEditor get_external_editor();
+	static bool has_external_editor();
+
+	static Vector<String> external_editor_command(ExternalEditor p_editor, const String &p_exec_path, const String &p_exec_args, const String &p_path, int p_line, int p_col);
+
+	static Vector<String> external_editor_command(const String &p_path, int p_line, int p_col);
+
+#ifdef TOOLS_ENABLED
+	static void register_editor_settings();
+#endif
 
 	static void register_project_settings();
 
@@ -137,6 +160,7 @@ public:
 	static String get_dce();
 	static bool allows_global_haxelib();
 	static bool build_on_run();
+	static bool reload_on_save();
 	static bool debug_symbols_enabled(bool p_release);
 
 	/* Cache maintenance ------------------------------------------------ */

@@ -46,6 +46,10 @@
 #include "core/templates/hash_set.h"
 #include "core/variant/variant_utility.h"
 
+#ifdef TOOLS_ENABLED
+#include "editor/settings/editor_settings.h"
+#endif
+
 const char *HaxeProject::SETTING_SOURCE_DIR = "haxe/source_directory";
 const char *HaxeProject::SETTING_HAXELIB_DIR = "haxe/haxelib_directory";
 const char *HaxeProject::SETTING_BUILD_DIR = "haxe/build_directory";
@@ -56,7 +60,11 @@ const char *HaxeProject::SETTING_EXTRA_ARGS = "haxe/compiler/extra_arguments";
 const char *HaxeProject::SETTING_DCE = "haxe/compiler/dce";
 const char *HaxeProject::SETTING_ALLOW_GLOBAL_HAXELIB = "haxe/haxelib/allow_global";
 const char *HaxeProject::SETTING_BUILD_ON_RUN = "haxe/build/build_on_run";
+const char *HaxeProject::SETTING_RELOAD_ON_SAVE = "haxe/build/reload_on_save";
 const char *HaxeProject::SETTING_DEBUG_SYMBOLS = "haxe/build/debug_symbols";
+const char *HaxeProject::SETTING_EXTERNAL_EDITOR = "haxe/editor/external_editor";
+const char *HaxeProject::SETTING_CUSTOM_EXEC_PATH = "haxe/editor/custom_exec_path";
+const char *HaxeProject::SETTING_CUSTOM_EXEC_ARGS = "haxe/editor/custom_exec_path_args";
 
 Mutex HaxeProject::cache_mutex;
 HashMap<String, HaxeProject::CacheEntry> HaxeProject::cache;
@@ -245,6 +253,9 @@ void HaxeProject::register_project_settings() {
 	if (!settings->has_setting(SETTING_BUILD_ON_RUN)) {
 		settings->set(SETTING_BUILD_ON_RUN, true);
 	}
+	if (!settings->has_setting(SETTING_RELOAD_ON_SAVE)) {
+		settings->set(SETTING_RELOAD_ON_SAVE, true);
+	}
 	if (!settings->has_setting(SETTING_DEBUG_SYMBOLS)) {
 		settings->set(SETTING_DEBUG_SYMBOLS, true);
 	}
@@ -253,13 +264,192 @@ void HaxeProject::register_project_settings() {
 	// C# module exposes its build configuration.
 	for (const char *name : { SETTING_SOURCE_DIR, SETTING_HAXELIB_DIR, SETTING_BUILD_DIR,
 				 SETTING_HAXE_EXECUTABLE, SETTING_HAXELIB_EXECUTABLE, SETTING_DEFINES, SETTING_EXTRA_ARGS, SETTING_DCE,
-				 SETTING_ALLOW_GLOBAL_HAXELIB, SETTING_BUILD_ON_RUN, SETTING_DEBUG_SYMBOLS }) {
+				 SETTING_ALLOW_GLOBAL_HAXELIB, SETTING_BUILD_ON_RUN, SETTING_RELOAD_ON_SAVE, SETTING_DEBUG_SYMBOLS }) {
 		settings->set_initial_value(name, settings->get(name));
 		// The module reads these on every build and does not tolerate their
 		// absence, so the Project Settings dialog must not delete them.
 		settings->set_setting_protected(name);
 	}
 }
+
+static Vector<String> split_command_line(const String &p_text) {
+	Vector<String> arguments;
+	String current;
+	bool in_single = false;
+	bool in_double = false;
+	bool escaped = false;
+	bool has_token = false;
+	for (int i = 0; i < p_text.length(); i++) {
+		const char32_t character = p_text[i];
+		if (escaped) {
+			current += String::chr(character);
+			escaped = false;
+			has_token = true;
+			continue;
+		}
+		if (character == '\\') {
+			escaped = true;
+			continue;
+		}
+		if (character == '\'' && !in_double) {
+			in_single = !in_single;
+			has_token = true;
+			continue;
+		}
+		if (character == '"' && !in_single) {
+			in_double = !in_double;
+			has_token = true;
+			continue;
+		}
+		if (!in_single && !in_double && (character == ' ' || character == '\t')) {
+			if (has_token) {
+				arguments.push_back(current);
+				current = String();
+				has_token = false;
+			}
+			continue;
+		}
+		current += String::chr(character);
+		has_token = true;
+	}
+	if (has_token) {
+		arguments.push_back(current);
+	}
+	return arguments;
+}
+
+static String substitute_editor_argument(const String &p_argument, const String &p_project, const String &p_file, int p_line, int p_col) {
+	String result = p_argument;
+	result = result.replace("{project}", p_project);
+	result = result.replace("{file}", p_file);
+	result = result.replace("{line}", itos(p_line));
+	result = result.replace("{col}", itos(p_col));
+	return result;
+}
+
+HaxeProject::ExternalEditor HaxeProject::get_external_editor() {
+#ifdef TOOLS_ENABLED
+	EditorSettings *settings = EditorSettings::get_singleton();
+	if (settings == nullptr || !settings->has_setting(SETTING_EXTERNAL_EDITOR)) {
+		return EXTERNAL_EDITOR_NONE;
+	}
+	switch ((int)settings->get(SETTING_EXTERNAL_EDITOR)) {
+		case EXTERNAL_EDITOR_VSCODE:
+			return EXTERNAL_EDITOR_VSCODE;
+		case EXTERNAL_EDITOR_RIDER:
+			return EXTERNAL_EDITOR_RIDER;
+		case EXTERNAL_EDITOR_CUSTOM:
+			return EXTERNAL_EDITOR_CUSTOM;
+		default:
+			return EXTERNAL_EDITOR_NONE;
+	}
+#else
+	return EXTERNAL_EDITOR_NONE;
+#endif
+}
+
+bool HaxeProject::has_external_editor() {
+	const ExternalEditor editor = get_external_editor();
+	if (editor == EXTERNAL_EDITOR_NONE) {
+		return false;
+	}
+	if (editor != EXTERNAL_EDITOR_CUSTOM) {
+		return true;
+	}
+#ifdef TOOLS_ENABLED
+	EditorSettings *settings = EditorSettings::get_singleton();
+	return settings != nullptr && !String(settings->get(SETTING_CUSTOM_EXEC_PATH)).strip_edges().is_empty();
+#else
+	return false;
+#endif
+}
+
+Vector<String> HaxeProject::external_editor_command(ExternalEditor p_editor, const String &p_exec_path, const String &p_exec_args, const String &p_path, int p_line, int p_col) {
+	Vector<String> command;
+	if (p_editor == EXTERNAL_EDITOR_NONE) {
+		return command;
+	}
+
+	String file = p_path;
+	if (file.begins_with("res://") || file.begins_with("user://")) {
+		file = ProjectSettings::get_singleton()->globalize_path(file);
+	}
+	file = file.simplify_path();
+	String project = ProjectSettings::get_singleton()->globalize_path("res://").simplify_path();
+	if (project.is_empty()) {
+		project = OS::get_singleton()->get_cwd().simplify_path();
+	}
+
+	switch (p_editor) {
+		case EXTERNAL_EDITOR_VSCODE: {
+			command.push_back("code");
+			if (p_line > 0) {
+				command.push_back("--goto");
+				command.push_back(vformat("%s:%d:%d", file, p_line, p_col));
+			} else {
+				command.push_back(file);
+			}
+		} break;
+		case EXTERNAL_EDITOR_RIDER: {
+			command.push_back("rider");
+			if (p_line > 0) {
+				command.push_back("--line");
+				command.push_back(itos(p_line));
+			}
+			command.push_back(file);
+		} break;
+		case EXTERNAL_EDITOR_CUSTOM: {
+			const String executable = p_exec_path.strip_edges();
+			if (executable.is_empty()) {
+				return Vector<String>();
+			}
+			command.push_back(executable);
+			const String template_args = p_exec_args.strip_edges().is_empty() ? String("{file}:{line}:{col}") : p_exec_args;
+			for (const String &argument : split_command_line(template_args)) {
+				command.push_back(substitute_editor_argument(argument, project, file, p_line, p_col));
+			}
+		} break;
+		default:
+			break;
+	}
+	return command;
+}
+
+Vector<String> HaxeProject::external_editor_command(const String &p_path, int p_line, int p_col) {
+#ifdef TOOLS_ENABLED
+	EditorSettings *settings = EditorSettings::get_singleton();
+	if (settings == nullptr) {
+		return Vector<String>();
+	}
+	return external_editor_command(get_external_editor(), settings->get(SETTING_CUSTOM_EXEC_PATH), settings->get(SETTING_CUSTOM_EXEC_ARGS), p_path, p_line, p_col);
+#else
+	return Vector<String>();
+#endif
+}
+
+#ifdef TOOLS_ENABLED
+void HaxeProject::register_editor_settings() {
+	EditorSettings *settings = EditorSettings::get_singleton();
+	if (settings == nullptr) {
+		return;
+	}
+	if (!settings->has_setting(SETTING_EXTERNAL_EDITOR)) {
+		settings->set(SETTING_EXTERNAL_EDITOR, EXTERNAL_EDITOR_NONE);
+	}
+	settings->add_property_hint(PropertyInfo(Variant::INT, SETTING_EXTERNAL_EDITOR, PROPERTY_HINT_ENUM, "None,Visual Studio Code,JetBrains Rider,Custom"));
+	settings->set_initial_value(SETTING_EXTERNAL_EDITOR, EXTERNAL_EDITOR_NONE);
+	if (!settings->has_setting(SETTING_CUSTOM_EXEC_PATH)) {
+		settings->set(SETTING_CUSTOM_EXEC_PATH, "");
+	}
+	settings->add_property_hint(PropertyInfo(Variant::STRING, SETTING_CUSTOM_EXEC_PATH, PROPERTY_HINT_GLOBAL_FILE, ""));
+	settings->set_initial_value(SETTING_CUSTOM_EXEC_PATH, "");
+	if (!settings->has_setting(SETTING_CUSTOM_EXEC_ARGS)) {
+		settings->set(SETTING_CUSTOM_EXEC_ARGS, "{file}:{line}:{col}");
+	}
+	settings->add_property_hint(PropertyInfo(Variant::STRING, SETTING_CUSTOM_EXEC_ARGS));
+	settings->set_initial_value(SETTING_CUSTOM_EXEC_ARGS, "{file}:{line}:{col}");
+}
+#endif
 
 String HaxeProject::get_project_root() {
 	return ProjectSettings::get_singleton()->globalize_path("res://").simplify_path();
@@ -309,6 +499,7 @@ String HaxeProject::get_build_dir() {
 
 const char *const HaxeProject::WEB_TARGET = "wasm32";
 const char *const HaxeProject::WEB_THREADS_TARGET = "wasm32-threads";
+const char *const HaxeProject::IOS_TARGET = "ios";
 
 bool HaxeProject::is_web_target(const String &p_abi) {
 	return p_abi == WEB_TARGET || p_abi == WEB_THREADS_TARGET;
@@ -316,6 +507,10 @@ bool HaxeProject::is_web_target(const String &p_abi) {
 
 bool HaxeProject::is_web_threads_target(const String &p_abi) {
 	return p_abi == WEB_THREADS_TARGET;
+}
+
+bool HaxeProject::is_ios_target(const String &p_abi) {
+	return p_abi == IOS_TARGET;
 }
 
 String HaxeProject::get_config_dir(bool p_release, bool p_editor, const String &p_abi) {
@@ -327,7 +522,11 @@ String HaxeProject::get_config_dir(bool p_release, bool p_editor, const String &
 	// another ABI's linker. The web target keeps its own directory for the same
 	// reason: wasm objects are not host objects.
 	if (!p_abi.is_empty()) {
-		dir = dir.path_join(is_web_target(p_abi) ? "web" : "android").path_join(p_abi);
+		if (is_ios_target(p_abi)) {
+			dir = dir.path_join("ios");
+		} else {
+			dir = dir.path_join(is_web_target(p_abi) ? "web" : "android").path_join(p_abi);
+		}
 	}
 	return dir;
 }
@@ -364,6 +563,9 @@ String HaxeProject::get_library_file_name(const String &p_abi) {
 		// so no `lib` prefix is involved (that prefix is an Android APK rule).
 		return sanitized_project_name() + ".so";
 	}
+	if (is_ios_target(p_abi)) {
+		return sanitized_project_name() + ".a";
+	}
 	if (!p_abi.is_empty()) {
 		return "lib" + sanitized_project_name() + ".so";
 	}
@@ -377,6 +579,9 @@ String HaxeProject::get_android_library_soname() {
 String HaxeProject::get_hxcpp_output_file_name(const String &p_abi) {
 	if (is_web_target(p_abi) || p_abi.is_empty()) {
 		return get_library_file_name(p_abi);
+	}
+	if (is_ios_target(p_abi)) {
+		return sanitized_project_name() + ".iphoneos-64.a";
 	}
 	// `toolchain/finish-setup.xml` sets `LIBEXTRA` per architecture and
 	// `toolchain/haxe-target.xml` appends it to the Android library name, so
@@ -586,6 +791,10 @@ bool HaxeProject::allows_global_haxelib() {
 
 bool HaxeProject::build_on_run() {
 	return GLOBAL_GET(SETTING_BUILD_ON_RUN);
+}
+
+bool HaxeProject::reload_on_save() {
+	return GLOBAL_GET(SETTING_RELOAD_ON_SAVE);
 }
 
 bool HaxeProject::debug_symbols_enabled(bool p_release) {

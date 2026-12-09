@@ -125,6 +125,12 @@ jobs:
           echo "HaxeScript markers in the editor: $count"
           test "$count" -ge 1
 
+      - name: Upload the macOS editor
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: haxe-macos-editor
+          path: bin/godot.macos.editor.arm64
+
       # The editor runs the same suite as `macos_builds.yml`, which is where the
       # module's macOS behavior (notably the unix socket code that a TCP server
       # uses) is exercised.
@@ -300,3 +306,92 @@ jobs:
         with:
           name: haxe-ios-template
           path: bin/godot_ios.zip
+
+  ios-example:
+    runs-on: macos-26
+    name: 🍏 iOS example compile
+    needs: [macos, ios]
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Download the macOS editor
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-macos-editor
+          path: bin
+
+      - name: Download the iOS template
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-ios-template
+          path: ios-template
+
+      - name: Setup Haxe
+        run: |
+          brew install haxe
+          echo "HAXE_STD_PATH=$(brew --prefix)/lib/haxe/std" >> "$GITHUB_ENV"
+          installed="$(haxe --version)"
+          echo "Installed Haxe: $installed"
+          if [ "$installed" != "$HAXE_VERSION" ]; then
+            echo "::error::Homebrew installed Haxe $installed, expected $HAXE_VERSION"
+            exit 1
+          fi
+
+      - name: Install hxcpp
+        run: |
+          haxelib setup ~/haxelib
+          haxelib install hxcpp --quiet
+
+      - name: Configure the example for iOS
+        run: |
+          cat > .github/haxe-example/export_presets.cfg <<'EOF'
+          [preset.0]
+
+          name="iOS"
+          platform="iOS"
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          script_export_mode=2
+
+          [preset.0.options]
+
+          application/app_store_team_id="0000000000"
+          application/bundle_identifier="com.example.haxee2e"
+          application/short_version="1.0"
+          application/version="1.0"
+          application/export_project_only=true
+          application/delete_old_export_files_unconditionally=true
+          EOF
+          cat >> .github/haxe-example/export_presets.cfg <<EOF
+          custom_template/release="${PWD}/ios-template/godot_ios.zip"
+          EOF
+
+      - name: Export the example (project files only)
+        run: |
+          chmod +x bin/godot.macos.editor.arm64
+          mkdir -p /tmp/ios-example
+          ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --import
+          ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --export-release "iOS" /tmp/ios-example/Game
+          ls -lR /tmp/ios-example | head -40
+
+      - name: Verify the example compiled and was linked for iOS
+        run: |
+          archive=$(find .github/haxe-example/.godot/haxe -path '*/builds/*' -name '*.a' -print -quit || true)
+          echo "Archive: $archive"
+          test -n "$archive"
+          file "$archive"
+          file "$archive" | grep -q 'ar archive'
+          pbx=$(find /tmp/ios-example -name project.pbxproj -print -quit || true)
+          echo "Xcode project: $pbx"
+          test -n "$pbx"
+          grep -q -- '-force_load' "$pbx"
+          grep -q "$(basename "$archive")" "$pbx"
+          echo "The example compiled and linked for iOS."

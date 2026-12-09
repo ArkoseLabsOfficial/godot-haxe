@@ -375,6 +375,23 @@ Error HaxeLanguage::lookup_code(const String &p_code, const String &p_symbol, co
 	return haxe_lookup_code(p_code, p_symbol, p_path, p_owner, r_result);
 }
 
+Error HaxeLanguage::open_in_external_editor(const Ref<Script> &p_script, int p_line, int p_col) {
+	const String path = p_script.is_valid() ? p_script->get_path() : String();
+	Vector<String> command = HaxeProject::external_editor_command(path, p_line, p_col);
+	if (command.is_empty()) {
+		return ERR_UNAVAILABLE;
+	}
+	List<String> arguments;
+	for (int i = 1; i < command.size(); i++) {
+		arguments.push_back(command[i]);
+	}
+	return OS::get_singleton()->create_process(command[0], arguments);
+}
+
+bool HaxeLanguage::overrides_external_editor() {
+	return HaxeProject::has_external_editor();
+}
+
 void HaxeLanguage::auto_indent_code(String &p_code, int p_from_line, int p_to_line) const {
 	PackedStringArray lines = p_code.split("\n");
 	int indent = 0;
@@ -874,6 +891,27 @@ HaxeLibrary *HaxeLanguage::get_script_library(HaxeScript *p_script) {
 	const bool release = true;
 #endif
 	const bool editor = Engine::get_singleton()->is_editor_hint();
+
+#ifdef IOS_ENABLED
+	if (!editor) {
+		MutexLock lock_guard(lock);
+		if (cached_library != nullptr) {
+			return cached_library;
+		}
+		String error;
+		HaxeLibrary *library = HaxeRuntime::get_singleton()->load_library("the app binary (statically linked)", error);
+		if (library == nullptr) {
+			last_build_error = error;
+			HaxeRuntime::report_error(error);
+			return nullptr;
+		}
+		cached_library = library;
+		cached_stamp = String();
+		last_build_error = String();
+		refresh_debug_info();
+		return library;
+	}
+#endif
 
 	// An exported game has no build directory and no Haxe toolchain: the
 	// compiled library travels inside the pck and is extracted to a real file

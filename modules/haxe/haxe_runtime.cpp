@@ -1342,7 +1342,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 		return nullptr;
 	}
 #else
-#ifdef WEB_ENABLED
 	// The browser loads the exported game's dynamic libraries before the engine
 	// starts. The Haxe library is one of them, so by the time a Haxe script is
 	// loaded its entry points already live in the page's global symbol
@@ -1351,6 +1350,7 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 	// every running worker to acknowledge the new module, and the engine's
 	// workers cannot answer while they wait for the main thread. Resolve the
 	// entry points from the namespace the module was merged into instead.
+#if defined(WEB_ENABLED) || defined(IOS_ENABLED)
 	library->handle = RTLD_DEFAULT;
 #else
 	library->handle = dlopen(p_path.utf8().get_data(), RTLD_NOW | RTLD_LOCAL);

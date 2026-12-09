@@ -1309,6 +1309,42 @@
 		<member name="gui/timers/tooltip_delay_sec.editor_hint" type="float" setter="" getter="" default="0.5">
 			Delay for tooltips in the editor.
 		</member>
+		<member name="haxe/build/build_on_run" type="bool" setter="" getter="" default="true">
+			Compile the project before running it: the game library before the game starts, and the editor library before the editor loads the project. Disable it to run an already-built library, for example when a script drives the build itself.
+		</member>
+		<member name="haxe/build/debug_symbols" type="bool" setter="" getter="" default="true">
+			Pass [code]-debug[/code] to the Haxe compiler for debug builds and keep debug information in the produced library, so runtime error stack traces contain file names and line numbers. Release builds never include debug symbols.
+		</member>
+		<member name="haxe/build/reload_on_save" type="bool" setter="" getter="" default="true">
+			Watch the project's Haxe sources and, when they change, rebuild and reload the scripts without waiting for a Run or a manual build. New script instances use the reloaded library; instances created before the reload keep the code they already have. A failed build is retried only after the sources change again.
+		</member>
+		<member name="haxe/build_directory" type="String" setter="" getter="" default="&quot;.godot/haxe&quot;">
+			Directory where the module writes generated classes, hxcpp output and the compiled libraries, relative to the project root (or an absolute path). The default is inside [code].godot/[/code], which the editor and version control already ignore.
+		</member>
+		<member name="haxe/compiler/dce" type="String" setter="" getter="" default="&quot;full&quot;">
+			Dead-code elimination mode passed to the Haxe compiler as [code]-dce[/code]: [code]full[/code] removes everything a library does not reference, [code]std[/code] keeps the standard library, and [code]no[/code] keeps everything. An export preset can override this value for that export only.
+		</member>
+		<member name="haxe/compiler/defines" type="PackedStringArray" setter="" getter="">
+			Extra [code]-D[/code] defines for the Haxe compiler, each written as [code]NAME[/code] or [code]NAME=value[/code]. They are passed to both editor and game builds. Use [member haxe/compiler/extra_arguments] for anything that is not a plain define.
+		</member>
+		<member name="haxe/compiler/extra_arguments" type="PackedStringArray" setter="" getter="">
+			Raw Haxe compiler arguments appended after the module's own arguments. Each entry is tokenized like a line of an [code].hxml[/code] file, so [code]-D NAME[/code] and [code]--macro ...[/code] are accepted as written.
+		</member>
+		<member name="haxe/haxelib/allow_global" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the machine-wide haxelib repository is searched for libraries after the project-local [member haxe/haxelib_directory]. Leave it disabled to compile the project only from the libraries installed inside its own [code]haxelib/[/code] directory.
+		</member>
+		<member name="haxe/haxelib_directory" type="String" setter="" getter="" default="&quot;haxelib&quot;">
+			Project-local haxelib repository, relative to the project root (or an absolute path). Libraries installed here take precedence over any global installation, and the Haxelib manager tab writes to this repository.
+		</member>
+		<member name="haxe/source_directory" type="String" setter="" getter="" default="&quot;source&quot;">
+			Directory that contains the project's Haxe sources, relative to the project root (or an absolute path). It is the compiler's first class path and the root the editor scans for [code].hx[/code] scripts, so a class in the default package is found directly below it.
+		</member>
+		<member name="haxe/toolchain/haxe_executable" type="String" setter="" getter="" default="&quot;haxe&quot;">
+			Haxe compiler command. It is resolved from [code]PATH[/code] and normally does not need to be changed; set an absolute path to use a specific installation. This setting is hidden from the Project Settings dialog.
+		</member>
+		<member name="haxe/toolchain/haxelib_executable" type="String" setter="" getter="" default="&quot;haxelib&quot;">
+			haxelib command, used to install libraries and to resolve hxcpp. It is resolved from [code]PATH[/code] and normally does not need to be changed; set an absolute path to use a specific installation. This setting is hidden from the Project Settings dialog.
+		</member>
 		<member name="input/ui_accept" type="Dictionary" setter="" getter="">
 			Default [InputEventAction] to confirm a focused button, menu or list item, or validate input.
 			[b]Note:[/b] Default [code]ui_*[/code] actions cannot be removed as they are necessary for the internal logic of several [Control]s. The events assigned to the action can however be modified.

@@ -658,6 +658,33 @@ TEST_CASE("[Modules][Haxe] the toolchain host API version is read from its heade
 	remove_scratch_dir(dir);
 }
 
+TEST_CASE("[Modules][Haxe] an incomplete hxcpp tree is named before hxcpp runs") {
+	const String dir = make_scratch_dir();
+	DirAccess::make_dir_recursive_absolute(dir.path_join("include"));
+	DirAccess::make_dir_recursive_absolute(dir.path_join("toolchain"));
+	(void)write_source(dir.path_join("include"), "present.hpp", "// present\n");
+	(void)write_source(dir.path_join("toolchain"), "haxe-target.xml",
+			"<xml>\n"
+			"  <files id=\"hxcpp-depends\">\n"
+			"    <depend name=\"${HXCPP}/include/present.hpp\"/>\n"
+			"    <depend name=\"${HXCPP}/include/missing.hpp\"/>\n"
+			"    <depend name=\"${HXCPP}/include/later.hpp\" if=\"OPTIONAL\"/>\n"
+			"    <depend name=\"${OTHER}/include/elsewhere.hpp\"/>\n"
+			"    <depend name=\"${HXCPP}/toolchain/${toolchain}.xml\"/>\n"
+			"  </files>\n"
+			"</xml>\n");
+
+	const Vector<String> missing = HaxeBuild::missing_hxcpp_toolchain_files(dir);
+	REQUIRE(missing.size() == 1);
+	CHECK(missing[0] == dir.path_join("include").path_join("missing.hpp"));
+
+	CHECK(HaxeBuild::missing_hxcpp_toolchain_files(dir.path_join("absent")).is_empty());
+	(void)write_source(dir.path_join("include"), "missing.hpp", "// now present\n");
+	CHECK(HaxeBuild::missing_hxcpp_toolchain_files(dir).is_empty());
+
+	remove_scratch_dir(dir);
+}
+
 TEST_CASE("[Modules][Haxe] a library reports the host API version it was built for") {
 	// The version is named in the failure message so a stale library or a
 	// mismatched export template is obvious, instead of only "incompatible
@@ -1921,6 +1948,15 @@ TEST_CASE("[Modules][Haxe] a project path with spaces is aliased for hxcpp") {
 		(void)HaxeProject::remove_directory(state.path_join(HaxeProject::get_project_root().md5_text().substr(0, 12)));
 	}
 
+	const Vector<String> ios_arguments = HaxeBuild::collect_arguments(true, false, libraries, classes, mappings, HaxeProject::IOS_TARGET);
+	CHECK(ios_arguments.has("ios"));
+	CHECK(ios_arguments.has("HXCPP_ARM64"));
+	CHECK_FALSE(ios_arguments.has("dll_link"));
+	CHECK_FALSE(ios_arguments.has("dll_export"));
+	const Vector<String> host_arguments = HaxeBuild::collect_arguments(true, false, libraries, classes, mappings);
+	CHECK(host_arguments.has("dll_link"));
+	CHECK(host_arguments.has("dll_export"));
+
 	remove_scratch_dir(dir);
 }
 
@@ -3178,6 +3214,74 @@ TEST_CASE("[Modules][Haxe] Android libraries use the name the linker resolves") 
 	} else {
 		settings->clear("application/config/name");
 	}
+}
+
+TEST_CASE("[Modules][Haxe] iOS builds a static archive the export links into the app") {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const bool had_name = settings->has_setting("application/config/name");
+	const Variant previous = had_name ? settings->get_setting("application/config/name") : Variant();
+	settings->set_setting("application/config/name", "9lives.game");
+
+	CHECK(HaxeProject::is_ios_target(HaxeProject::IOS_TARGET));
+	CHECK(HaxeProject::get_library_file_name(HaxeProject::IOS_TARGET) == "G9lives_game.a");
+	CHECK(HaxeProject::get_hxcpp_output_file_name(HaxeProject::IOS_TARGET) == "G9lives_game.iphoneos-64.a");
+	const String versioned = HaxeProject::get_versioned_library_path(true, false, "0123456789abcdef", HaxeProject::IOS_TARGET);
+	CHECK(versioned.get_file() == "G9lives_game.a");
+	CHECK(versioned.get_base_dir().get_file() == "0123456789ab");
+	CHECK(HaxeProject::get_output_library_path(true, false, HaxeProject::IOS_TARGET).get_base_dir().get_file() == "cpp");
+	CHECK(HaxeProject::get_config_dir(false, false, HaxeProject::IOS_TARGET).contains("ios"));
+	CHECK_FALSE(HaxeProject::get_config_dir(false, false, HaxeProject::IOS_TARGET).contains("android"));
+
+	const Vector<String> defines = HaxeBuild::ios_compiler_defines();
+	CHECK(defines.has("ios"));
+	CHECK(defines.has("HXCPP_ARM64"));
+	CHECK_FALSE(defines.has("dll_export"));
+	CHECK_FALSE(defines.has("dll_link"));
+
+	if (had_name) {
+		settings->set_setting("application/config/name", previous);
+	} else {
+		settings->clear("application/config/name");
+	}
+}
+
+TEST_CASE("[Modules][Haxe] reload on save is on by default") {
+	CHECK(ProjectSettings::get_singleton()->has_setting(HaxeProject::SETTING_RELOAD_ON_SAVE));
+	CHECK(HaxeProject::reload_on_save());
+}
+
+TEST_CASE("[Modules][Haxe] the external editor command substitutes its placeholders") {
+	const String file = "res://source/Main.hx";
+
+	const Vector<String> code = HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_VSCODE, String(), String(), file, 12, 4);
+	REQUIRE(code.size() == 3);
+	CHECK(code[0] == "code");
+	CHECK(code[1] == "--goto");
+	CHECK(code[2].ends_with("Main.hx:12:4"));
+
+	const Vector<String> code_file = HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_VSCODE, String(), String(), file, 0, 0);
+	REQUIRE(code_file.size() == 2);
+	CHECK(code_file[1].ends_with("Main.hx"));
+
+	const Vector<String> rider = HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_RIDER, String(), String(), file, 7, 0);
+	REQUIRE(rider.size() == 4);
+	CHECK(rider[0] == "rider");
+	CHECK(rider[1] == "--line");
+	CHECK(rider[2] == "7");
+	CHECK(rider[3].ends_with("Main.hx"));
+
+	const Vector<String> custom = HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_CUSTOM, "/opt/ide", "--open \"{file}\" --line {line}:{col} --project {project}", file, 3, 9);
+	REQUIRE(custom.size() == 7);
+	CHECK(custom[0] == "/opt/ide");
+	CHECK(custom[1] == "--open");
+	CHECK(custom[2].ends_with("Main.hx"));
+	CHECK(custom[3] == "--line");
+	CHECK(custom[4] == "3:9");
+	CHECK(custom[5] == "--project");
+	CHECK_FALSE(custom[6].is_empty());
+
+	CHECK(HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_NONE, String(), String(), file, 1, 1).is_empty());
+	CHECK(HaxeProject::external_editor_command(HaxeProject::EXTERNAL_EDITOR_CUSTOM, "", "{file}", file, 1, 1).is_empty());
 }
 
 TEST_CASE("[Modules][Haxe] a desktop build pins the architecture of the host") {

@@ -115,6 +115,8 @@ public:
 	void auto_indent_code(String &p_code, int p_from_line, int p_to_line) const override;
 	Error complete_code(const String &p_code, const String &p_path, Object *p_owner, List<CodeCompletionOption> *r_options, bool &r_force, String &r_call_hint) override;
 	Error lookup_code(const String &p_code, const String &p_symbol, const String &p_path, Object *p_owner, LookupResult &r_result) override;
+	Error open_in_external_editor(const Ref<Script> &p_script, int p_line, int p_col) override;
+	bool overrides_external_editor() override;
 	void add_global_constant(const StringName &p_variable, const Variant &p_value) override;
 
 	String debug_get_error() const override;

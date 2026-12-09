@@ -93,6 +93,10 @@ class HaxeEditorPlugin : public EditorPlugin {
 	 * racing the compiler. */
 	bool run_build_active = false;
 
+	bool reload_build_active = false;
+	String reload_suppressed_stamp;
+	int reload_poll_counter = 0;
+
 	/* Turns a finished build into editor messages, a status line and the
 	 * build log. Shared by the blocking and the background path. */
 	bool _apply_build_result(const HaxeBuild::Result &p_result, String &r_error);

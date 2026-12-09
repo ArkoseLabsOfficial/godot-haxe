@@ -568,8 +568,38 @@ void HaxeEditorPlugin::_poll() {
 		}
 		HaxeBuild::Result result = language->take_build_result();
 		String error;
-		_apply_build_result(result, error);
+		const bool succeeded = _apply_build_result(result, error);
 		_set_building(false);
+		if (reload_build_active) {
+			reload_build_active = false;
+			if (succeeded) {
+				language->reload_all_scripts();
+			} else {
+				reload_suppressed_stamp = HaxeBuild::current_stamp(false, true);
+			}
+		}
+	}
+
+	if (!run_build_active && HaxeProject::reload_on_save()) {
+		if (++reload_poll_counter >= 3) {
+			reload_poll_counter = 0;
+			if (language != nullptr && !language->has_build_session() && !HaxeProject::scan_sources().is_empty()) {
+				if (HaxeBuild::is_build_required(false, true)) {
+					const String stamp = HaxeBuild::current_stamp(false, true);
+					if (stamp != reload_suppressed_stamp) {
+						const String problem = HaxeBuild::check_toolchain();
+						if (problem.is_empty() && language->start_build(false, true, false)) {
+							reload_build_active = true;
+							_set_building(true);
+							progress->set_indeterminate(true);
+							status_label->set_text(TTR("Rebuilding the Haxe project after a source change..."));
+						} else if (!problem.is_empty()) {
+							reload_suppressed_stamp = stamp;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	// Re-runs the in-engine parse pass; unchanged diagnostics are ignored by

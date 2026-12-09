@@ -39,6 +39,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/xml_parser.h"
 #include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/templates/hash_set.h"
@@ -1298,7 +1299,7 @@ static String hxcpp_identity() {
  * (`.dev`), a haxelib repository that keeps each version in its own directory,
  * or the tree itself, and the toolchain file is under a `toolchain/` directory
  * of whichever it is. */
-static String hxcpp_emscripten_toolchain_path() {
+static String hxcpp_toolchain_directory(const String &p_file) {
 	String root = resolve_hxcpp_directory();
 	if (root.is_empty()) {
 		return String();
@@ -1316,12 +1317,16 @@ static String hxcpp_emscripten_toolchain_path() {
 		candidates.push_back(root.path_join(sub));
 	}
 	for (const String &candidate : candidates) {
-		const String path = candidate.path_join("toolchain").path_join("emscripten-toolchain.xml");
-		if (FileAccess::exists(path)) {
-			return path;
+		if (FileAccess::exists(candidate.path_join("toolchain").path_join(p_file))) {
+			return candidate;
 		}
 	}
 	return String();
+}
+
+static String hxcpp_emscripten_toolchain_path() {
+	const String directory = hxcpp_toolchain_directory("emscripten-toolchain.xml");
+	return directory.is_empty() ? String() : directory.path_join("toolchain").path_join("emscripten-toolchain.xml");
 }
 
 /* Whether the hxcpp in use can build a web library for this engine's runtime.
@@ -1350,6 +1355,62 @@ static String check_web_hxcpp_exceptions() {
 	return vformat("The hxcpp in use (%s) selects Emscripten's JavaScript exception scheme instead of WebAssembly exceptions, but the engine's web runtime is built for WebAssembly exceptions, so a Haxe `throw` in the exported game would abort the page. "
 				   "Use an hxcpp whose Emscripten toolchain enables `-fwasm-exceptions` (the `git` version does; the 4.3.2 release does not) and point the project's haxelib directory at it, for example 'HAXELIB_PATH=<project>/haxelib haxelib dev hxcpp <hxcpp checkout>'.",
 			path);
+}
+
+Vector<String> HaxeBuild::missing_hxcpp_toolchain_files(const String &p_hxcpp_dir) {
+	Vector<String> missing;
+	if (p_hxcpp_dir.is_empty()) {
+		return missing;
+	}
+	const String path = p_hxcpp_dir.path_join("toolchain").path_join("haxe-target.xml");
+	if (!FileAccess::exists(path)) {
+		return missing;
+	}
+	Ref<XMLParser> parser;
+	parser.instantiate();
+	if (parser->open(path) != OK) {
+		return missing;
+	}
+	const String prefix = "${HXCPP}/";
+	while (parser->read() == OK) {
+		if (parser->get_node_type() != XMLParser::NODE_ELEMENT || parser->get_node_name().to_lower() != "depend") {
+			continue;
+		}
+		if (parser->has_attribute("if") || parser->has_attribute("unless") || parser->has_attribute("ifExists")) {
+			continue;
+		}
+		const String name = parser->get_named_attribute_value_safe("name");
+		if (!name.begins_with(prefix)) {
+			continue;
+		}
+		const String relative = name.substr(prefix.length());
+		if (relative.contains("${")) {
+			continue;
+		}
+		const String file = p_hxcpp_dir.path_join(relative);
+		if (!FileAccess::exists(file)) {
+			missing.push_back(file);
+		}
+	}
+	return missing;
+}
+
+String HaxeBuild::check_hxcpp_toolchain_integrity() {
+	const String directory = hxcpp_toolchain_directory("haxe-target.xml");
+	if (directory.is_empty()) {
+		return String();
+	}
+	const Vector<String> missing = missing_hxcpp_toolchain_files(directory);
+	if (missing.is_empty()) {
+		return String();
+	}
+	Vector<String> names;
+	names.reserve(missing.size());
+	for (const String &file : missing) {
+		names.push_back(file.get_file());
+	}
+	return vformat("The hxcpp at '%s' is incomplete: its toolchain/haxe-target.xml lists %d build dependency file(s) that are missing (%s), so hxcpp would stop with \"Could not find dependencies for haxe\". Reinstall the toolchain ('haxelib install hxcpp' in the project haxelib directory, or 'haxelib run libhxcpp setup'), or point the project at a complete checkout ('HAXELIB_PATH=<project>/haxelib haxelib dev hxcpp <hxcpp checkout>'). Missing: %s.",
+			directory, missing.size(), String(", ").join(names), String(", ").join(missing));
 }
 
 String HaxeBuild::library_edit_signature(const String &p_class_path) {
@@ -1556,7 +1617,18 @@ bool HaxeBuild::is_build_required(bool p_release, bool p_editor, const String &p
 	}
 	String stamp = file->get_as_utf8_string().strip_edges();
 	String expected = build_stamp(p_release, p_editor, p_abi, p_options);
-	return stamp != expected || !FileAccess::exists(HaxeProject::get_versioned_library_path(p_release, p_editor, expected, p_abi));
+	if (stamp != expected || !FileAccess::exists(HaxeProject::get_versioned_library_path(p_release, p_editor, expected, p_abi))) {
+		return true;
+	}
+	const String abi_path = HaxeProject::get_config_dir(p_release, p_editor, p_abi).path_join(".host-abi");
+	String recorded_abi;
+	if (FileAccess::exists(abi_path)) {
+		Ref<FileAccess> abi_file = FileAccess::open(abi_path, FileAccess::READ);
+		if (abi_file.is_valid()) {
+			recorded_abi = abi_file->get_as_utf8_string().strip_edges();
+		}
+	}
+	return recorded_abi != itos(HXGODOT_ABI_VERSION);
 }
 
 /* The hxcpp define that selects the target architecture for an Android ABI
@@ -1604,6 +1676,15 @@ Vector<String> HaxeBuild::android_compiler_defines(const String &p_abi, const St
 		arguments.push_back("-D");
 		arguments.push_back("ANDROID_NDK_ROOT=" + p_ndk_root);
 	}
+	return arguments;
+}
+
+Vector<String> HaxeBuild::ios_compiler_defines() {
+	Vector<String> arguments;
+	arguments.push_back("-D");
+	arguments.push_back("ios");
+	arguments.push_back("-D");
+	arguments.push_back("HXCPP_ARM64");
 	return arguments;
 }
 
@@ -2103,12 +2184,18 @@ Vector<String> HaxeBuild::collect_arguments(bool p_release, bool p_editor, const
 	arguments.push_back("__HaxeGodotBoot");
 	arguments.push_back("-cpp");
 	arguments.push_back(HaxeProject::get_config_dir(p_release, p_editor, p_abi).path_join("cpp"));
-	arguments.push_back("-D");
-	arguments.push_back("dll_link");
-	arguments.push_back("-D");
-	arguments.push_back("dll_export");
+	if (!HaxeProject::is_ios_target(p_abi)) {
+		arguments.push_back("-D");
+		arguments.push_back("dll_link");
+		arguments.push_back("-D");
+		arguments.push_back("dll_export");
+	}
 	if (HaxeProject::is_web_target(p_abi)) {
 		for (const String &argument : web_compiler_defines(HaxeProject::get_web_hxcpp_config_path(p_release, p_editor, p_abi))) {
+			arguments.push_back(argument);
+		}
+	} else if (HaxeProject::is_ios_target(p_abi)) {
+		for (const String &argument : ios_compiler_defines()) {
 			arguments.push_back(argument);
 		}
 	} else if (!p_abi.is_empty()) {
@@ -2313,8 +2400,8 @@ void HaxeBuildSession::start(bool p_release, bool p_editor, bool p_force, const 
 void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 	result = HaxeBuild::Result();
 
-	if (!abi.is_empty() && !HaxeProject::is_web_target(abi) && android_arch_define(abi).is_empty()) {
-		result = HaxeBuild::Result::failed(vformat("Unknown target ABI '%s'. Supported targets are armeabi-v7a, arm64-v8a, x86, x86_64, %s and %s.", abi, HaxeProject::WEB_TARGET, HaxeProject::WEB_THREADS_TARGET));
+	if (!abi.is_empty() && !HaxeProject::is_web_target(abi) && !HaxeProject::is_ios_target(abi) && android_arch_define(abi).is_empty()) {
+		result = HaxeBuild::Result::failed(vformat("Unknown target ABI '%s'. Supported targets are armeabi-v7a, arm64-v8a, x86, x86_64, %s, %s and %s.", abi, HaxeProject::WEB_TARGET, HaxeProject::WEB_THREADS_TARGET, HaxeProject::IOS_TARGET));
 		finished = true;
 		return;
 	}
@@ -2349,12 +2436,38 @@ void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 	 * Emscripten built the previous one. */
 	bool toolchain_changed = false;
 
+	const String abi_record_path = HaxeProject::get_config_dir(p_release, p_editor, abi).path_join(".host-abi");
+	const String abi_value = itos(HXGODOT_ABI_VERSION);
+	String recorded_abi;
+	if (FileAccess::exists(abi_record_path)) {
+		Ref<FileAccess> abi_record = FileAccess::open(abi_record_path, FileAccess::READ);
+		if (abi_record.is_valid()) {
+			recorded_abi = abi_record->get_as_utf8_string().strip_edges();
+		}
+	}
+	if (recorded_abi != abi_value) {
+		toolchain_changed = true;
+		const String work_dir = HaxeProject::get_config_dir(p_release, p_editor, abi).path_join("cpp");
+		if (DirAccess::dir_exists_absolute(work_dir)) {
+			print_line(vformat("The Haxe host API is %s, but the previous build used '%s'; rebuilding from scratch.", abi_value, recorded_abi.is_empty() ? String("unknown") : recorded_abi));
+			HaxeProject::remove_directory(work_dir);
+		}
+	}
+
 	Vector<HaxeBuild::Library> libraries;
 	String dependency_error;
 	if (HaxeBuild::resolve_dependencies(libraries, dependency_error) != OK) {
 		result.message = dependency_error;
 		result.raw_output = dependency_error;
 		last_build_log = dependency_error;
+		finished = true;
+		return;
+	}
+
+	const String hxcpp_integrity_error = HaxeBuild::check_hxcpp_toolchain_integrity();
+	if (!hxcpp_integrity_error.is_empty()) {
+		result = HaxeBuild::Result::failed(hxcpp_integrity_error);
+		last_build_log = hxcpp_integrity_error;
 		finished = true;
 		return;
 	}
@@ -2514,7 +2627,7 @@ void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 	DirAccess::make_dir_recursive_absolute(HaxeProject::get_config_dir(p_release, p_editor, abi));
 
 	print_line(vformat("Building Haxe project (%s%s)%s...", p_release ? "release" : "debug",
-			abi.is_empty() ? String() : (HaxeProject::is_web_target(abi) ? String(" for Web") : " for Android " + abi),
+			abi.is_empty() ? String() : (HaxeProject::is_web_target(abi) ? String(" for Web") : (HaxeProject::is_ios_target(abi) ? String(" for iOS") : " for Android " + abi)),
 			p_editor ? " for the editor" : ""));
 
 	String executable;
@@ -2603,6 +2716,10 @@ void HaxeBuildSession::finish() {
 	if (stamp_file.is_valid()) {
 		stamp_file->store_string(stamp + "\n");
 	}
+	Ref<FileAccess> abi_file = FileAccess::open(stamp_path.get_base_dir().path_join(".host-abi"), FileAccess::WRITE);
+	if (abi_file.is_valid()) {
+		abi_file->store_string(itos(HXGODOT_ABI_VERSION) + "\n");
+	}
 	record_web_toolchain();
 
 	// Drop outputs nothing loads any more. Every compile writes a new
@@ -2672,6 +2789,11 @@ String HaxeBuild::check_toolchain() {
 		if (run_process(HaxeProject::get_haxelib_executable(), List<String>({ "path", "hxcpp" }), global, hxcpp_exit) != OK || hxcpp_exit != 0) {
 			missing.push_back("hxcpp is not installed. Install it with 'haxelib install hxcpp' or place it in the project haxelib directory.");
 		}
+	}
+
+	const String incomplete = check_hxcpp_toolchain_integrity();
+	if (!incomplete.is_empty()) {
+		missing.push_back(incomplete);
 	}
 
 	return String("\n").join(missing);

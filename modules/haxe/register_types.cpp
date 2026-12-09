@@ -63,6 +63,8 @@ static void _haxe_editor_init() {
 	// environment.
 	HaxeBuild::register_web_editor_settings();
 
+	HaxeProject::register_editor_settings();
+
 	// The export plugin compiles and packages the game library every time the
 	// project is exported.
 	Ref<HaxeExportPlugin> haxe_export;

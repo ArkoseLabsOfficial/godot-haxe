@@ -174,6 +174,8 @@ public:
 	 * without spawning a compiler. */
 	static Vector<String> android_compiler_defines(const String &p_abi, const String &p_ndk_root);
 
+	static Vector<String> ios_compiler_defines();
+
 	/* Resolves an Android NDK install from a single hint directory, or an empty
 	 * string when none can be found. The hint is interpreted the way the
 	 * Android tools can leave it configured: the NDK itself, a directory of
@@ -344,6 +346,10 @@ public:
 	/* Checks that the external tools are usable. The returned string is empty
 	 * when everything is available, otherwise it describes what is missing. */
 	static String check_toolchain();
+
+	static Vector<String> missing_hxcpp_toolchain_files(const String &p_hxcpp_dir);
+
+	static String check_hxcpp_toolchain_integrity();
 
 	/* Splits the contents of an `extraParams.hxml` file into compiler
 	 * arguments. The hxml syntax separates arguments with whitespace, uses
