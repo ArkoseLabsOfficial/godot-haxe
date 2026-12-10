@@ -22,6 +22,7 @@ on:
 #   language is present in the engine a game links against.
 env:
   HAXE_VERSION: 4.3.7
+  TEMPLATES_VERSION: 4.7.2.stable
 
 jobs:
   macos:
@@ -330,6 +331,13 @@ jobs:
           name: haxe-ios-template
           path: ios-template
 
+      - name: Install the iOS template for the editor
+        run: |
+          templates="$HOME/Library/Application Support/Godot/export_templates/${TEMPLATES_VERSION}"
+          mkdir -p "$templates"
+          cp ios-template/godot_ios.zip "$templates/ios.zip"
+          ls -l "$templates/ios.zip"
+
       - name: Setup Haxe
         run: |
           brew install haxe
@@ -378,6 +386,7 @@ jobs:
         run: |
           chmod +x bin/godot.macos.editor.arm64
           mkdir -p /tmp/ios-example
+          cat .github/haxe-example/export_presets.cfg
           ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --import
           ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --export-release "iOS" /tmp/ios-example/Game
           ls -lR /tmp/ios-example | head -40

@@ -902,9 +902,12 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 			template_path = preset->get(p_debug ? "custom_template/debug" : "custom_template/release");
 		}
 		if (template_path.strip_edges().is_empty()) {
+			template_path = find_installed_template("ios.zip");
+		}
+		if (template_path.strip_edges().is_empty()) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("This project uses Haxe, but the export preset has no custom %s template, so the stock template is used and it cannot load Haxe scripts. "
-							"Build an iOS template from this engine and set it as the preset's custom template.",
+					vformat("This project uses Haxe, but no %s iOS export template is available, so the exported game could not load Haxe scripts. "
+							"Build an iOS template from this engine and install it (or set it as the preset's custom template).",
 							p_debug ? "debug" : "release"));
 			return;
 		}
