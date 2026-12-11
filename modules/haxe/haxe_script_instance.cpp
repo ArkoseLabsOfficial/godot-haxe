@@ -73,9 +73,6 @@ HaxeScriptInstance::~HaxeScriptInstance() {
 
 namespace {
 
-/* Looks up a member declared by the class or inherited from one of its project
- * base classes. The returned member is copied out because the base class
- * information is a temporary value. */
 bool find_script_member(const HaxeClassInfo &p_info, const StringName &p_name, HaxeMemberInfo &r_member) {
 	if (const HaxeMemberInfo *member = p_info.find_member(p_name)) {
 		r_member = *member;
@@ -98,7 +95,7 @@ bool find_script_member(const HaxeClassInfo &p_info, const StringName &p_name, H
 	return false;
 }
 
-} // namespace
+} //namespace
 
 void HaxeScriptInstance::report_failure(const String &p_context) {
 	String message = vformat("Haxe script '%s' failed in %s: %s",
@@ -131,9 +128,6 @@ bool HaxeScriptInstance::set(const StringName &p_name, const Variant &p_value) {
 	hx_value_from_variant(p_value, holder);
 	int result = library->set_field(object_id, p_name, &holder.value);
 	if (result == 1) {
-		// The member exists in the parsed source but not in the compiled
-		// class. Accept the value so scene loading does not fail; the next
-		// build stores it for real.
 		return true;
 	}
 	if (result != 0) {
@@ -155,12 +149,6 @@ bool HaxeScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 	HxValue value = {};
 	int result = library->get_field(object_id, p_name, &value);
 	if (result == 1) {
-		// The parsed source declares the member but the compiled library does
-		// not expose it (a stale build, or a member kind hxcpp keeps outside
-		// the instance field table). Reporting an error on every inspector
-		// refresh floods the console, and returning nothing made the engine
-		// show a zero value. Answer with the value written in the source
-		// instead; the next build makes the lookup succeed for real.
 		HaxeMemberInfo member;
 		if (script.is_valid() && find_script_member(script->get_class_info(), p_name, member) &&
 				member.default_value.get_type() != Variant::NIL) {
@@ -236,11 +224,6 @@ Variant HaxeScriptInstance::callp(const StringName &p_method, const Variant **p_
 		r_error.error = Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL;
 		return Variant();
 	}
-	// Object::callp dispatches here first for every method, including engine
-	// ones (a Haxe `position` getter calls back into `get_position`). Only
-	// methods the script itself declares -- or inherits from a project or
-	// library base class -- may be answered here; anything else must fall
-	// through to the native implementation, exactly like GDScript.
 	if (!script.is_valid() || !script->has_inherited_method(p_method)) {
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
 		return Variant();
@@ -281,9 +264,6 @@ void HaxeScriptInstance::notification(int p_notification, bool p_reversed) {
 		return;
 	}
 	if (p_notification == Object::NOTIFICATION_PREDELETE) {
-		// The engine is tearing the object down. Haxe still receives the
-		// notification so it can release resources, but the instance is
-		// destroyed right afterwards by the script instance destructor.
 	}
 	if (p_reversed) {
 		return;
@@ -292,9 +272,6 @@ void HaxeScriptInstance::notification(int p_notification, bool p_reversed) {
 	const Variant *argument = &value;
 	Callable::CallError error;
 	callp(SNAME("_notification"), &argument, 1, error);
-	// A missing _notification is normal: most classes only implement
-	// lifecycle methods that the engine calls through the virtual dispatch
-	// path (_ready, _process, ...).
 }
 
 String HaxeScriptInstance::to_string(bool *r_valid) {

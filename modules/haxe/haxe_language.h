@@ -41,13 +41,6 @@
 
 class HaxeScript;
 
-/* The Haxe ScriptLanguage implementation.
- *
- * Script metadata comes from the in-engine source parser (inspector, class
- * discovery, validation). Execution is delegated to the compiled project
- * library through the C ABI. Compilation happens through the external Haxe
- * toolchain, driven by HaxeBuild.
- */
 class HaxeLanguage : public ScriptLanguage {
 	GDCLASS(HaxeLanguage, ScriptLanguage);
 
@@ -60,24 +53,18 @@ class HaxeLanguage : public ScriptLanguage {
 	String last_build_error;
 	String last_build_log;
 	bool build_in_progress = false;
-	/* A build started from the editor panel, driven by a timer so the editor
-	 * keeps responding while the compiler runs. */
 	HaxeBuildSession *build_session = nullptr;
 
 	HashSet<HaxeScript *> scripts;
 	HashMap<StringName, Variant> global_constants;
 
-	/* Set while a dependent-script cascade is running, so reloading a
-	 * dependent does not start a second cascade. */
 	bool reloading_dependents = false;
 	bool refreshing_exports = false;
 
-	/* The scripts whose class chain contains `p_script`. */
 	Vector<HaxeScript *> collect_dependents(HaxeScript *p_script);
 
 	int profiling_frame = 0;
 
-	// Debugger state derived from the last reported stack trace.
 	String debug_error;
 	Vector<StackInfo> debug_stack;
 	void refresh_debug_info();
@@ -134,15 +121,7 @@ public:
 	void reload_scripts(const Array &p_scripts, bool p_soft_reload) override;
 	void reload_tool_script(const Ref<Script> &p_script, bool p_soft_reload) override;
 
-	/* Reloads the scripts that inherit from `p_script`, directly or through
-	 * other project classes, after its source changed. Exported members are
-	 * collected from the base chain, so a subclass has to be refreshed too or
-	 * its Inspector keeps showing the previous inherited properties. */
 	void reload_dependent_scripts(HaxeScript *p_script);
-	/* Updates the placeholders (Inspector) of the scripts that inherit from
-	 * `p_script`, without reloading them from disk. The real-time script
-	 * editor parses unsaved text, so reloading would discard the edit; the
-	 * base chain is resolved through the in-memory class info instead. */
 	void refresh_dependent_exports(HaxeScript *p_script);
 
 	void get_recognized_extensions(List<String> *p_extensions) const override;
@@ -159,35 +138,17 @@ public:
 	bool handles_global_class_type(const String &p_type) const override;
 	String get_global_class_name(const String &p_path, String *r_base_type = nullptr, String *r_icon_path = nullptr, bool *r_is_abstract = nullptr, bool *r_is_tool = nullptr) const override;
 
-	/* Returns the library that contains the compiled script. Builds the
-	 * project when needed, following the haxe/build/build_on_run setting. The
-	 * returned library is owned by the language and stays valid for the
-	 * lifetime of the process. */
 	HaxeLibrary *get_script_library(HaxeScript *p_script);
 
-	/* Builds the project explicitly (editor build/run buttons). `p_editor`
-	 * selects the editor library, which also contains `@:tool` classes. */
 	HaxeBuild::Result build_project(bool p_release, bool p_editor, bool p_force, String &r_error);
 
-	/* Starts a build without waiting for the compiler, for the editor
-	 * buttons. Returns false when a build is already running (the running one
-	 * keeps going). Drive it with `poll_build()` until it returns false. */
 	bool start_build(bool p_release, bool p_editor, bool p_force = false);
-	/* Reads the output of the running build and finishes it when the compiler
-	 * exited. Returns true while the build is still running. */
 	bool poll_build();
-	/* True while the compiler of a background build is running. */
 	bool is_building() const;
-	/* True between `start_build()` and `take_build_result()`: the result of a
-	 * finished background build stays available until it is taken. */
 	bool has_build_session() const;
-	/* Output of the running build, so the panel can show it live. */
 	String get_build_output() const;
-	/* Result of the background build; empty when none was started. */
 	const HaxeBuild::Result &get_build_result() const;
-	/* Copies and releases the background build result. */
 	HaxeBuild::Result take_build_result();
-	/* Terminates the background build, if any. */
 	void cancel_build();
 
 	const String &get_last_build_error() const { return last_build_error; }
@@ -197,7 +158,6 @@ public:
 	void unregister_script(HaxeScript *p_script);
 };
 
-/* Loads and saves .hx files as HaxeScript resources. */
 class ResourceFormatLoaderHaxe : public ResourceFormatLoader {
 public:
 	virtual Ref<Resource> load(const String &p_path, const String &p_original_path = "", Error *r_error = nullptr, bool p_use_sub_threads = false, float *r_progress = nullptr, CacheMode p_cache_mode = CACHE_MODE_REUSE) override;

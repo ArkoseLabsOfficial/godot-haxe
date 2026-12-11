@@ -34,7 +34,6 @@
 
 namespace {
 
-/* Little-endian readers. `p_size` is 2, 4 or 8 bytes. */
 uint16_t read_u16(const uint8_t *p_data) {
 	return (uint16_t)p_data[0] | ((uint16_t)p_data[1] << 8);
 }
@@ -51,8 +50,6 @@ uint64_t read_u64(const uint8_t *p_data) {
 	return value;
 }
 
-/* Reads `p_size` bytes of a little-endian integer, so the caller does not have
- * to branch on the field width. */
 uint64_t read_word(const uint8_t *p_data, int p_size) {
 	uint64_t value = 0;
 	for (int i = p_size - 1; i >= 0; i--) {
@@ -61,8 +58,6 @@ uint64_t read_word(const uint8_t *p_data, int p_size) {
 	return value;
 }
 
-/* The dynamic string table entry `p_offset` names, or an empty string when the
- * offset runs past the table (a corrupt or truncated file). */
 String string_at(const PackedByteArray &p_table, uint64_t p_offset) {
 	if (p_offset >= (uint64_t)p_table.size()) {
 		return String();
@@ -85,7 +80,7 @@ const uint64_t DT_STRTAB = 5;
 const uint64_t DT_STRSZ = 10;
 const uint64_t DT_SONAME = 14;
 
-} // namespace
+} //namespace
 
 Error HaxeElf::parse(const String &p_path, Object &r_object) {
 	r_object = Object();
@@ -105,8 +100,6 @@ Error HaxeElf::parse(const String &p_path, Object &r_object) {
 	const int elf_class = ident[4];
 	const int elf_data = ident[5];
 	if (elf_data != 1) {
-		// Big-endian shared objects exist only on targets the module does build
-		// for; refusing them is clearer than parsing them wrong.
 		return ERR_FILE_UNRECOGNIZED;
 	}
 	if (elf_class != 1 && elf_class != 2) {
@@ -114,8 +107,6 @@ Error HaxeElf::parse(const String &p_path, Object &r_object) {
 	}
 	const bool is_64 = elf_class == 2;
 
-	// The header is read from the start of the file, so the position has to be
-	// reset after reading the identifier.
 	file->seek(0);
 	PackedByteArray header = file->get_buffer(is_64 ? ELF64_HEADER_SIZE : ELF32_HEADER_SIZE);
 	if (header.size() != (is_64 ? ELF64_HEADER_SIZE : ELF32_HEADER_SIZE)) {
@@ -143,11 +134,6 @@ Error HaxeElf::parse(const String &p_path, Object &r_object) {
 		return ERR_FILE_CORRUPT;
 	}
 
-	/* The dynamic section is read through a program header, and `DT_STRTAB`
-	 * holds a virtual address, so the load segments are kept to turn it into a
-	 * file offset. Reading program headers instead of section headers keeps
-	 * this working on a stripped shared object, which is what an Android
-	 * library usually is. */
 	struct LoadSegment {
 		uint64_t vaddr = 0;
 		uint64_t offset = 0;
@@ -238,10 +224,6 @@ Error HaxeElf::parse(const String &p_path, Object &r_object) {
 		return ERR_FILE_CORRUPT;
 	}
 
-	/* `DT_STRTAB` is an address, not an offset: find the load segment that
-	 * contains it and translate it. A zero address means the table address is
-	 * already a file offset (position independent files that were not mapped
-	 * at a base address), which some linkers emit. */
 	uint64_t string_table_offset = string_table_vaddr;
 	for (const LoadSegment &load : loads) {
 		if (string_table_vaddr >= load.vaddr && string_table_vaddr < load.vaddr + load.filesz) {

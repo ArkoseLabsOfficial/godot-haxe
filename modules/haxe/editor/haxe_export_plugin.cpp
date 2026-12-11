@@ -43,6 +43,7 @@
 #include "core/version.h"
 #include "editor/editor_node.h"
 #include "editor/export/editor_export_platform.h"
+#include "editor/export/editor_export_platform_pc.h"
 #include "editor/export/editor_export_preset.h"
 #include "editor/export/export_template_manager.h"
 #include "editor/file_system/editor_paths.h"
@@ -50,17 +51,13 @@
 
 #include <cstring>
 
-/* Export-preset keys of the Haxe section. They are read back in
- * `_export_begin()` and turned into `HaxeBuild::Options`. */
 static const char *const HAXE_OPTION_DCE = "haxe/dce";
 static const char *const HAXE_OPTION_DEFINES = "haxe/defines";
 static const char *const HAXE_OPTION_ARGUMENTS = "haxe/extra_arguments";
+static const char *const HAXE_OPTION_IOS_SIMULATOR = "haxe/ios_simulator";
 
 namespace {
 
-/* Reads a preset option that should be a list of strings. The editor stores a
- * `PackedStringArray`, but a hand-edited preset file can hold an `Array` or a
- * single comma-separated `String`; all three mean the same thing. */
 Vector<String> haxe_preset_string_list(const Variant &p_value) {
 	Vector<String> result;
 	switch (p_value.get_type()) {
@@ -85,16 +82,11 @@ Vector<String> haxe_preset_string_list(const Variant &p_value) {
 	return result;
 }
 
-/* The compiler configuration this preset asks for, layered on the project
- * settings by `HaxeBuild::Options`. An index of 0 means "leave it to the
- * project", so a preset that never touched the section is a pure pass-through. */
 HaxeBuild::Options haxe_options_from_preset(const Ref<EditorExportPreset> &p_preset) {
 	HaxeBuild::Options options;
 	if (p_preset.is_null()) {
 		return options;
 	}
-	// 0 = project default, 1 = full, 2 = std, 3 = no (see
-	// `_get_export_options`).
 	if (p_preset->has(HAXE_OPTION_DCE)) {
 		switch ((int)p_preset->get(HAXE_OPTION_DCE)) {
 			case 1:
@@ -123,26 +115,14 @@ HaxeBuild::Options haxe_options_from_preset(const Ref<EditorExportPreset> &p_pre
 	return options;
 }
 
-} // namespace
+} //namespace
 
 namespace {
 
-/* Any binary built with this module registers the `HaxeScript` class, so the
- * class name is present in its read-only data. Official export templates ship
- * no Haxe module, so searching an export template for this string tells a
- * Haxe-enabled template apart from one that would fail at runtime with a
- * confusing "no loader found for resource" error. */
 const char *const HAXE_TEMPLATE_MARKER = "HaxeScript";
 
-/* The ABIs Godot's Android exporter can package, in the order it reports
- * them. The names are also the hxcpp target that produces each library. */
 const char *const ANDROID_ABIS[] = { "armeabi-v7a", "arm64-v8a", "x86", "x86_64" };
 
-/* Keeps an editor progress entry alive for as long as the Haxe library is
- * compiled. The build shells out to `haxe`, hxcpp and the platform compilers
- * with no progress reporting of its own, so without this the export looks
- * frozen for however long the compile takes (the editor's progress dialog in
- * the GUI, `[ 42% ] ...` lines on a `--headless --export-*` command line). */
 struct HaxeBuildProgress {
 	EditorProgress *progress = nullptr;
 
@@ -159,15 +139,6 @@ struct HaxeBuildProgress {
 	}
 };
 
-/* Resolves the Android NDK the Haxe cross-build uses. The hint each variable
- * carries can be the NDK, a directory of versioned NDKs, or an SDK, and a
- * working install is always preferred over a value that only shadows it:
- * `HaxeBuild::find_android_ndk()` knows every layout, so this only decides
- * which hints to try and in what order. `ANDROID_NDK_ROOT`/`ANDROID_NDK_DIR`
- * name the NDK directly; `ANDROID_SDK` is not a variable the Android tools
- * set, while `ANDROID_HOME` and `ANDROID_SDK_ROOT` are, and Godot's own
- * Android exporter defaults `android_sdk_path` from `ANDROID_HOME`. The
- * EditorSettings value is the last fallback. */
 String find_android_ndk_root() {
 	for (const char *variable : { "ANDROID_NDK_ROOT", "ANDROID_NDK_DIR", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK" }) {
 		const String value = OS::get_singleton()->get_environment(variable).strip_edges();
@@ -186,9 +157,6 @@ String find_android_ndk_root() {
 	return String();
 }
 
-/* The installed export template with this name, or an empty string.
- * `EditorExportPlatform::find_export_template` is protected, and it only joins
- * the templates directory, the engine version and the file name. */
 String find_installed_template(const String &p_name) {
 	EditorPaths *paths = EditorPaths::get_singleton();
 	if (paths == nullptr) {
@@ -198,24 +166,28 @@ String find_installed_template(const String &p_name) {
 	return FileAccess::exists(path) ? path : String();
 }
 
-/* Whether `p_needle` occurs in a file or, when `p_path` is a directory, in any
- * file below it. Android puts its engine library inside an APK or an AAR from
- * the Gradle build template, so the marker can be one archive level down. */
+String installed_export_template(const Ref<EditorExportPlatform> &p_platform, const Ref<EditorExportPreset> &p_preset, bool p_debug) {
+	const String stat = p_debug ? "debug" : "release";
+	if (EditorExportPlatformPC *pc = Object::cast_to<EditorExportPlatformPC>(p_platform.ptr())) {
+		const String arch = p_preset.is_valid() ? String(p_preset->get("binary_format/architecture")) : String();
+		return find_installed_template(pc->get_template_file_name(stat, arch));
+	}
+	const String target = p_platform->get_os_name();
+	if (target == "macOS") {
+		return find_installed_template("macos.zip");
+	}
+	if (target == "Android") {
+		return find_installed_template(vformat("android_%s.apk", stat));
+	}
+	return String();
+}
+
 bool path_contains_marker(const String &p_path, const char *p_needle, int p_depth = 0);
 
-/* Whether `p_bytes` starts with the magic number of a compiled binary: an ELF
- * shared library or executable, a Mach-O image (thin or universal), an `ar`
- * static library (the iOS template ships `libgodot.a`), a Windows PE image, or
- * a WebAssembly module. The template archives name their engine library
- * differently — `libgodot_android.so`, `godot.wasm`, the macOS bundle's
- * extensionless executable, `libgodot.a` — so the entry is matched by content
- * rather than by file name. */
 bool looks_like_binary(const uint8_t *p_bytes) {
-	// ELF.
 	if (p_bytes[0] == 0x7F && p_bytes[1] == 'E' && p_bytes[2] == 'L' && p_bytes[3] == 'F') {
 		return true;
 	}
-	// Mach-O thin (32/64-bit, both endiannesses) and universal ("fat").
 	if (p_bytes[0] == 0xFE && p_bytes[1] == 0xED && p_bytes[2] == 0xFA && (p_bytes[3] == 0xCE || p_bytes[3] == 0xCF)) {
 		return true;
 	}
@@ -228,26 +200,18 @@ bool looks_like_binary(const uint8_t *p_bytes) {
 	if (p_bytes[0] == 0xBE && p_bytes[1] == 0xBA && p_bytes[2] == 0xFE && p_bytes[3] == 0xCA) {
 		return true;
 	}
-	// `ar` static library.
 	if (p_bytes[0] == '!' && p_bytes[1] == '<' && p_bytes[2] == 'a' && p_bytes[3] == 'r') {
 		return true;
 	}
-	// Windows PE.
 	if (p_bytes[0] == 'M' && p_bytes[1] == 'Z') {
 		return true;
 	}
-	// WebAssembly.
 	if (p_bytes[0] == 0x00 && p_bytes[1] == 'a' && p_bytes[2] == 's' && p_bytes[3] == 'm') {
 		return true;
 	}
 	return false;
 }
 
-/* Whether an APK/AAR/web template contains a native library or WebAssembly
- * module carrying `p_needle`. Godot's Android templates store their libraries
- * compressed (`useLegacyPackaging` is on for the minimum SDK Godot targets) and
- * a web template is a zip, so the marker is never visible in the archive bytes:
- * every binary entry has to be inflated and searched. */
 bool archive_contains_marker(const String &p_path, const char *p_needle) {
 	const int needle_length = (int)strlen(p_needle);
 	if (needle_length == 0) {
@@ -283,9 +247,6 @@ bool archive_contains_marker(const String &p_path, const char *p_needle) {
 			const int total = carry + read;
 			if (first_chunk) {
 				first_chunk = false;
-				// Only a compiled binary can carry the marker; the archive
-				// also holds assets and text files that would otherwise be
-				// searched for nothing.
 				if (total < 4 || !looks_like_binary(buffer.ptr())) {
 					break;
 				}
@@ -308,9 +269,6 @@ bool archive_contains_marker(const String &p_path, const char *p_needle) {
 	return found;
 }
 
-/* Reads one unsigned LEB128 integer, the encoding WebAssembly uses for counts,
- * lengths and indexes. `r_offset` is advanced past it; false means the bytes
- * ended early or the encoding is not a valid 64-bit integer. */
 bool wasm_read_uleb128(const Vector<uint8_t> &p_bytes, int &r_offset, int p_end, uint64_t &r_value) {
 	r_value = 0;
 	int shift = 0;
@@ -328,12 +286,6 @@ bool wasm_read_uleb128(const Vector<uint8_t> &p_bytes, int &r_offset, int p_end,
 	return false;
 }
 
-/* Whether a WebAssembly module's export section lists `p_symbol`.
- *
- * Export names are length-prefixed UTF-8, not null terminated, so the module is
- * walked section by section and the export section (id 7) is read entry by
- * entry. Reading the structure is precise, unlike searching the bytes, which
- * would also match the optional debug `name` section. */
 bool wasm_exports_symbol(const Vector<uint8_t> &p_bytes, const String &p_symbol) {
 	if (p_bytes.size() < 8 || p_bytes[0] != 0x00 || p_bytes[1] != 0x61 || p_bytes[2] != 0x73 || p_bytes[3] != 0x6d) {
 		return false;
@@ -363,8 +315,6 @@ bool wasm_exports_symbol(const Vector<uint8_t> &p_bytes, const String &p_symbol)
 					return true;
 				}
 				cursor += (int)name_length;
-				// Export kind (byte) and index (uleb128), neither of which is
-				// needed past skipping them to reach the next name.
 				if (cursor >= section_end) {
 					return false;
 				}
@@ -381,13 +331,6 @@ bool wasm_exports_symbol(const Vector<uint8_t> &p_bytes, const String &p_symbol)
 	return false;
 }
 
-/* Whether the main runtime module of a web template exports `p_symbol`.
- *
- * The engine module lives in `godot.side.wasm`; `godot.wasm` is the small
- * runtime that exports the host's libc and C ABI to the side modules the page
- * loads. A custom template that resolves here (rather than through the installed
- * directory) is still a zip, and a template that cannot be read does not make
- * the export fail: only a definite "not exported" does. */
 bool web_template_exports_symbol(const String &p_path, const String &p_symbol) {
 	Ref<FileAccess> io_fa;
 	zlib_filefunc_def io = zipio_create_io(&io_fa);
@@ -420,9 +363,6 @@ bool web_template_exports_symbol(const String &p_path, const String &p_symbol) {
 	return !checked || found;
 }
 
-/* Whether a zip archive has an entry with this exact name. A web template built
- * with `dlink_enabled=yes` carries the engine as a side module; without it the
- * page has no dynamic linker to load the Haxe module. */
 bool archive_has_entry(const String &p_path, const String &p_entry) {
 	Ref<FileAccess> io_fa;
 	zlib_filefunc_def io = zipio_create_io(&io_fa);
@@ -452,7 +392,6 @@ bool file_contains_marker(const String &p_path, const char *p_needle) {
 	if (needle_length == 0) {
 		return true;
 	}
-	// A zip-based template (APK, AAR) has to be searched entry by entry.
 	if (file->get_length() >= 4) {
 		uint8_t magic[4];
 		if (file->get_buffer(magic, 4) == 4 && magic[0] == 'P' && magic[1] == 'K') {
@@ -485,8 +424,6 @@ bool path_contains_marker(const String &p_path, const char *p_needle, int p_dept
 	if (!DirAccess::dir_exists_absolute(p_path)) {
 		return file_contains_marker(p_path, p_needle);
 	}
-	// The Gradle build template nests the engine archive a couple of
-	// directories deep (app/libs/<target>/godot-lib.<target>.aar).
 	if (p_depth > 4) {
 		return false;
 	}
@@ -511,20 +448,10 @@ bool path_contains_marker(const String &p_path, const char *p_needle, int p_dept
 	return false;
 }
 
-/* The compiler diagnostics of a failed build, one per line. `Result::message`
- * only carries a count for a compile failure, so the errors it parsed are what
- * tells the user which file and line to fix. */
 String format_build_errors(const HaxeBuild::Result &p_result) {
 	return HaxeBuild::format_errors(p_result);
 }
 
-/* Checks that an export template was built for the same host API version as this
- * editor. The library this export compiles installs the editor's host API
- * version, and the template's engine refuses a library built for another one, so
- * a template from an older engine would produce a game that fails on every start
- * with "incompatible host API version". Refusing the export here turns that into
- * a message that names the cause. A Haxe template built before the marker existed
- * cannot be identified and only warns. */
 bool check_template_host_abi(const Ref<EditorExportPlatform> &p_platform, const String &p_template_path, const String &p_what) {
 	if (HaxeExportPlugin::template_host_abi_matches(p_template_path)) {
 		return true;
@@ -541,7 +468,7 @@ bool check_template_host_abi(const Ref<EditorExportPlatform> &p_platform, const 
 	return true;
 }
 
-} // namespace
+} //namespace
 
 String HaxeExportPlugin::get_name() const {
 	return "Haxe";
@@ -560,10 +487,6 @@ bool HaxeExportPlugin::template_declares_host_abi(const String &p_path) {
 }
 
 int HaxeExportPlugin::web_template_threads(const String &p_path) {
-	// Emscripten only emits the dlsync thread entry point in a `-pthread`
-	// build, and the name is looked up as a string by the glue, so it survives
-	// closure or minification. A single-threaded template has no reason to
-	// mention it at all.
 	const char *const marker = "_emscripten_dlsync_threads";
 	const int marker_length = (int)strlen(marker);
 
@@ -616,12 +539,13 @@ int HaxeExportPlugin::web_template_threads(const String &p_path) {
 }
 
 void HaxeExportPlugin::_get_export_options(const Ref<EditorExportPlatform> &p_export_platform, List<EditorExportPlatform::ExportOption> *r_options) const {
-	(void)p_export_platform;
-	// A project with no Haxe source and no library class has nothing for these
-	// options to affect; keeping them out of its export dialog avoids
-	// advertising a compiler configuration that is never used.
 	if (HaxeProject::scan_sources().is_empty() && HaxeProject::get_library_global_classes().is_empty()) {
 		return;
+	}
+
+	if (p_export_platform.is_valid() && p_export_platform->get_os_name() == "iOS") {
+		r_options->push_back(EditorExportPlatform::ExportOption(
+				PropertyInfo(Variant::BOOL, HAXE_OPTION_IOS_SIMULATOR), false));
 	}
 
 	r_options->push_back(EditorExportPlatform::ExportOption(
@@ -677,10 +601,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 
 	metadata_packaged = false;
 
-	// The export preset's custom features are Godot's compile time switches,
-	// and GDScript reads them with `OS.has_feature`. Hand them to the build as
-	// Haxe defines so a Haxe `#if MOBILE_BUTTONS` matches, and clear them again
-	// in `_export_end()` so an editor build is unaffected.
 	Ref<EditorExportPreset> feature_preset = get_export_preset();
 	if (feature_preset.is_valid()) {
 		Vector<String> features;
@@ -692,10 +612,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		}
 		HaxeBuild::set_runtime_features(features);
 	}
-	// This preset's compiler configuration (its "Haxe" section). It layers on
-	// the project settings, and it is what the build stamp records, so a
-	// preset with different options compiles its own library instead of
-	// reusing the editor's.
 	const HaxeBuild::Options build_options = haxe_options_from_preset(feature_preset);
 
 	Ref<EditorExportPlatform> platform = get_export_platform();
@@ -703,10 +619,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		return;
 	}
 
-	// A project without Haxe sources is not this module's business; leaving it
-	// alone keeps an ordinary Godot project exporting exactly as before. A
-	// script from an installed haxelib counts too: a scene can reference a
-	// library class without the project having any source of its own.
 	if (HaxeProject::scan_sources().is_empty() && HaxeProject::get_library_global_classes().is_empty()) {
 		return;
 	}
@@ -715,11 +627,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 	const String target = platform->get_os_name();
 	const bool android = target == "Android";
 	const bool web = target == "Web";
-	// hxcpp produces a native shared library: for the host, for Android (which
-	// hxcpp cross-compiles with the NDK), or for the web (which hxcpp compiles
-	// with Emscripten into a WebAssembly side module). Any other target would
-	// need another C++ toolchain, which this module does not provide, so it is
-	// refused instead of packaging a library the target cannot load.
 	const bool ios = target == "iOS";
 	if (!android && !web && !ios && target != host) {
 		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
@@ -728,10 +635,10 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 	}
 
 	Ref<EditorExportPreset> preset = get_export_preset();
+	const bool ios_simulator = ios && preset.is_valid() && preset->has(HAXE_OPTION_IOS_SIMULATOR) && (bool)preset->get(HAXE_OPTION_IOS_SIMULATOR);
 
 	Vector<String> abis;
 	String ndk_root;
-	// Which web variant the preset uses; only meaningful for a web export.
 	String web_target = HaxeProject::WEB_TARGET;
 	if (android) {
 		for (const char *abi : ANDROID_ABIS) {
@@ -745,11 +652,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 			return;
 		}
 
-		// The game has to be able to load the Haxe library. A template built
-		// from this engine carries the Haxe module; an official one does not,
-		// and using it produces a game that fails later with "no loader found
-		// for resource: ...Main.hx" or a missing native symbol, so the template
-		// is checked here instead.
 		const bool gradle_build = preset.is_valid() && (bool)preset->get("gradle_build/use_gradle_build");
 		String template_path;
 		if (!gradle_build && preset.is_valid()) {
@@ -762,9 +664,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 						vformat("This export uses a Gradle build, but the Android build template is not installed ('%s'). Install it from the Project menu and build it with a Godot engine that includes the Haxe module.", build_directory));
 				return;
 			}
-			// The engine library lives in an AAR inside the installed build
-			// template. If it cannot be identified, the export continues with a
-			// warning rather than guessing; the user is told what to do.
 			const String app_libs = build_directory.path_join("app").path_join("libs");
 			const String libs = build_directory.path_join("libs");
 			const bool app_has_haxe = template_contains_haxe(app_libs);
@@ -776,23 +675,24 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 			}
 		} else {
 			if (template_path.strip_edges().is_empty()) {
+				template_path = installed_export_template(platform, preset, p_debug);
+			}
+			if (template_path.strip_edges().is_empty()) {
 				platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-						vformat("This project uses Haxe, but the export preset has no custom %s template, so the stock template is used and it cannot load Haxe scripts. "
-								"Build an Android template from this engine (for example 'scons platform=android target=template_release') and set it as the preset's custom template.",
+						vformat("This project uses Haxe, but no %s Android export template was found, so the exported game could not load Haxe scripts. "
+								"Install the export templates built from this engine (Editor > Manage Export Templates), or set the preset's custom template.",
 								p_debug ? "debug" : "release"));
 				return;
 			}
 			if (!FileAccess::exists(template_path)) {
 				platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-						vformat("The custom export template '%s' does not exist.", template_path));
+						vformat("The export template '%s' does not exist.", template_path));
 				return;
 			}
-			// An Android template is an APK whose native libraries are stored
-			// deflated, so the marker check inflates the archive entries.
 			if (!template_contains_haxe(template_path)) {
 				platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-						vformat("The export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. "
-								"Build an Android template from this engine and set it as the preset's custom template.",
+						vformat("The export template '%s' does not carry the Haxe module, so the exported game could not load Haxe scripts. "
+								"Install the export templates built from this engine (Editor > Manage Export Templates), or set the preset's custom template.",
 								template_path));
 				return;
 			}
@@ -808,21 +708,12 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 			return;
 		}
 	} else if (web) {
-		// The Haxe library is a WebAssembly side module, so the export needs a
-		// template built with dynamic linking. In the web preset that is the
-		// "Extensions Support" variant, which also selects the `web_dlink_*`
-		// template name.
 		if (preset.is_valid() && !(bool)preset->get("variant/extensions_support")) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
 					TTR("This project uses Haxe, whose game code is a WebAssembly module loaded at run time, but the preset was exported without 'Extensions Support'. Enable it in the web preset so a template with dynamic linking is used."));
 			return;
 		}
 
-		// A threads-enabled template links its engine module with `-pthread`,
-		// which makes its linear memory shared. A wasm module declares at link
-		// time whether it shares the memory, and the browser refuses to
-		// instantiate one whose declaration disagrees with the memory it is
-		// given, so the Haxe library has to be linked for the same variant.
 		const bool threads = preset.is_valid() && (bool)preset->get("variant/thread_support");
 		web_target = threads ? HaxeProject::WEB_THREADS_TARGET : HaxeProject::WEB_TARGET;
 
@@ -842,24 +733,15 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		}
 		if (!FileAccess::exists(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("The custom export template '%s' does not exist.", template_path));
+					vformat("The export template '%s' does not exist.", template_path));
 			return;
 		}
-		// `dlink_enabled` moves the engine into `godot.side.wasm` and leaves a
-		// small runtime as the main module. Without that split there is no
-		// dynamic linker on the page, so the Haxe module cannot be loaded.
 		if (!archive_has_entry(template_path, "godot.side.wasm")) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
 					vformat("The web export template '%s' was not built with dynamic linking, so the exported game could not load the Haxe module. Build it with 'dlink_enabled=yes' (the 'Extensions Support' variant) from this engine.",
 							template_path));
 			return;
 		}
-		// A custom template can be the other variant from the one the preset
-		// selects. A threaded build gives the engine a shared linear memory,
-		// and a single-threaded Haxe library declares a non-shared one (and the
-		// reverse), so the browser refuses to instantiate it with "mismatch in
-		// shared state of memory" — after the page has started, as a load
-		// failure rather than an export error.
 		const int template_threads = HaxeExportPlugin::web_template_threads(template_path);
 		if (template_threads >= 0 && (template_threads == 1) != threads) {
 			const String expected = vformat("web_dlink%s_%s.zip", threads ? "" : "_nothreads", p_debug ? "debug" : "release");
@@ -871,24 +753,15 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 							p_debug ? "debug" : "release", expected));
 			return;
 		}
-		// The template also has to contain this module, otherwise the game
-		// cannot load `.hx` resources at all.
 		if (!template_contains_haxe(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("The web export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. Build a template from this engine and set it as the preset's custom template.",
+					vformat("The web export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. Build a template from this engine and install it in the export templates directory, or set it as the preset's custom template.",
 							template_path));
 			return;
 		}
 		if (!check_template_host_abi(platform, template_path, "web")) {
 			return;
 		}
-		// hxcpp 4.3.2 added `setlocale(LC_ALL, "")` to its library bootstrap, so
-		// a Haxe library built by it imports `setlocale` from the host page where
-		// 4.3.0 only called `setlocale(LC_NUMERIC, "C")`. The runtime module
-		// exports the symbol on a template built from this engine, but a custom
-		// one might not, and Emscripten then fails the side module's first call
-		// with a bare `TypeError: resolved is not a function` from the dynamic
-		// linker instead of naming the missing import, so it is checked here.
 		if (!web_template_exports_symbol(template_path, "setlocale")) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
 					vformat("The web export template '%s' does not export 'setlocale', which a Haxe library built by hxcpp 4.3.2 or newer imports; the page would fail at load time with an unresolved-import error. "
@@ -913,13 +786,13 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		}
 		if (!FileAccess::exists(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("The custom export template '%s' does not exist.", template_path));
+					vformat("The export template '%s' does not exist.", template_path));
 			return;
 		}
 		if (!template_contains_haxe(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
 					vformat("The export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. "
-							"Build an iOS template from this engine and set it as the preset's custom template.",
+							"Build an iOS template from this engine and set it as the preset's custom template, or install it in the export templates directory.",
 							template_path));
 			return;
 		}
@@ -927,28 +800,29 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 			return;
 		}
 	} else {
-		// The game has to be able to load `.hx` resources, which only a
-		// template built with this module can do.
 		String template_path;
 		if (preset.is_valid()) {
-			template_path = preset->get(p_debug ? "custom_template/debug" : "custom_template/release");
+			template_path = String(preset->get(p_debug ? "custom_template/debug" : "custom_template/release")).strip_edges();
 		}
-		if (template_path.strip_edges().is_empty()) {
+		if (template_path.is_empty()) {
+			template_path = installed_export_template(platform, preset, p_debug);
+		}
+		if (template_path.is_empty()) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("This project uses Haxe, but the export preset has no custom %s template, so the stock template is used and it cannot load Haxe scripts. "
-							"Build a template from this engine (for example 'scons platform=linuxbsd target=template_release') and set it as the preset's custom template.",
+					vformat("This project uses Haxe, but no %s export template was found, so the exported game could not load Haxe scripts. "
+							"Install the export templates built from this engine (Editor > Manage Export Templates), or set the preset's custom template.",
 							p_debug ? "debug" : "release"));
 			return;
 		}
 		if (!FileAccess::exists(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("The custom export template '%s' does not exist.", template_path));
+					vformat("The export template '%s' does not exist.", template_path));
 			return;
 		}
 		if (!template_contains_haxe(template_path)) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					vformat("The export template '%s' was not built with the Haxe module, so the exported game could not load Haxe scripts. "
-							"Build a template from this engine and set it as the preset's custom template.",
+					vformat("The export template '%s' does not carry the Haxe module, so the exported game could not load Haxe scripts. "
+							"Install the export templates built from this engine (Editor > Manage Export Templates), or set the preset's custom template.",
 							template_path));
 			return;
 		}
@@ -957,12 +831,7 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 		}
 	}
 
-	// The game library (no editor-only classes) is what an exported game
-	// loads; debug exports carry the debug configuration, release exports the
-	// release one.
 	const bool release = !p_debug;
-	// Keep a progress entry alive across the compile so the export shows what
-	// it is doing instead of freezing. One step per library produced.
 	HaxeBuildProgress build_progress(TTR("Compiling Haxe library"), android ? MAX((int)abis.size(), 1) : 1);
 	int build_step = 0;
 	if (android) {
@@ -983,16 +852,8 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 						vformat("The compiled Haxe library for Android %s is missing at '%s'.", abi, result.library_path));
 				return;
 			}
-			// Godot stores the library under lib/<abi>/ in the APK, and the
-			// name must keep the `lib` prefix so the dynamic linker can resolve
-			// the soname the game opens.
 			add_shared_object(result.library_path, Vector<String>{ abi });
 
-			// The library links the native shared objects the Haxe libraries it
-			// uses need. On Android those are not part of the system, so the
-			// ones bundled inside the project are shipped too, under the soname
-			// the dynamic linker looks up (a bundled `libvlc-64.so` declares the
-			// soname `libvlc.so`, which is how the library names it).
 			Vector<String> missing;
 			const Vector<HaxeProject::NativeLibrary> native_libraries = HaxeProject::resolve_native_libraries(result.library_path, abi, &missing);
 			for (const HaxeProject::NativeLibrary &native : native_libraries) {
@@ -1001,9 +862,6 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 						vformat("Resolved the native dependency '%s' ('%s') for Android %s; it is packaged unless the export template already provides it.", native.name, native.path.get_file(), abi));
 			}
 			if (!missing.is_empty()) {
-				// Names that are not bundled are expected to come from the
-				// platform (`libc.so`, `liblog.so`, ...), so this is verbose
-				// only.
 				print_verbose(vformat("Haxe: Android %s dependencies not bundled with the project (assumed to be provided by the system): %s.",
 						abi, String(", ").join(missing)));
 			}
@@ -1028,17 +886,15 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 					vformat("The compiled Haxe library for the web is missing at '%s'.", result.library_path));
 			return;
 		}
-		// The web exporter copies every shared object next to index.html and
-		// lists it in the page configuration, so `dlopen("<Name>.so")` finds the
-		// module by name in the browser's virtual file system.
 		add_shared_object(result.library_path, Vector<String>());
 		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_INFO, TTR("Haxe"),
 				vformat("Packaged the compiled Haxe library for the web ('%s').", result.library_path.get_file()));
 	} else if (ios) {
 		build_progress.step(TTR("Compiling the Haxe library for iOS..."), build_step++);
-		HaxeBuild::Result result = HaxeBuild::build(release, false, false, HaxeProject::IOS_TARGET, String(), build_options);
+		const String ios_target = ios_simulator ? HaxeProject::IOS_SIMULATOR_TARGET : HaxeProject::IOS_TARGET;
+		HaxeBuild::Result result = HaxeBuild::build(release, false, false, ios_target, String(), build_options);
 		if (!result.success) {
-			String message = vformat("The Haxe project could not be compiled for iOS, so the exported game cannot run its scripts.\n%s", result.message);
+			String message = vformat("The Haxe project could not be compiled for iOS%s, so the exported game cannot run its scripts.\n%s", ios_simulator ? " (simulator)" : String(), result.message);
 			String errors = format_build_errors(result);
 			if (!errors.is_empty() && !message.contains(errors)) {
 				message += "\n" + errors;
@@ -1088,20 +944,9 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 				vformat("Packaged the compiled Haxe library as '%s'.", packaged));
 	}
 
-	// The class descriptions the game needs to attach and resolve scripts. The
-	// `.hx` resources are replaced by empty stubs in `_export_file()`, so this
-	// manifest is what keeps the engine's class discovery working without
-	// shipping the source.
 	add_file(HaxeProject::get_packaged_metadata_path(), HaxeProject::serialize_script_metadata().to_utf8_buffer(), false);
 	metadata_packaged = true;
 
-	// A library global class is a script the same way a project script is, but
-	// its source lives in the project `haxelib/` directory, which is
-	// `.gdignore`d. The per-file exporter therefore never sees it, so its stub
-	// is added here: a scene that references `res://haxelib/.../Name.hx` finds
-	// an empty resource, and `HaxeScript::load_source_code()` resolves it from
-	// the manifest above (exactly like a project script's stub). The manifest
-	// entry for each library class is written by `serialize_script_metadata()`.
 	const Vector<HaxeProject::LibraryGlobalClass> library_classes = HaxeProject::get_library_global_classes();
 	for (const HaxeProject::LibraryGlobalClass &library : library_classes) {
 		if (!library.path.begins_with("res://")) {
@@ -1115,10 +960,6 @@ void HaxeExportPlugin::_export_file(const String &p_path, const String &p_type, 
 	(void)p_type;
 	(void)p_features;
 
-	// A game needs the compiled class and its metadata, not the Haxe source.
-	// An empty line is used instead of an empty file because an empty resource
-	// makes the engine emit a spurious error (the same trick Godot's C#
-	// exporter uses).
 	if (!metadata_packaged || p_path.get_extension().to_lower() != "hx") {
 		return;
 	}
@@ -1129,7 +970,5 @@ void HaxeExportPlugin::_export_file(const String &p_path, const String &p_type, 
 
 void HaxeExportPlugin::_export_end() {
 	metadata_packaged = false;
-	// Drop the export preset's features again (see `_export_begin`), so a
-	// later editor build does not inherit defines that only apply to the game.
 	HaxeBuild::set_runtime_features(Vector<String>());
 }

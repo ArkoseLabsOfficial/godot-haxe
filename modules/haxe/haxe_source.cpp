@@ -52,21 +52,11 @@ struct Token {
 	int end_offset = 0;
 };
 
-// A doc comment (slash-star-star ... star-slash), kept apart from the token
-// stream so the parser can attach it to the declaration below it.
 struct DocComment {
 	String text;
 	int end_offset = 0;
 };
 
-/* True when the token stream holds nothing but a module header: `package` /
- * `import` / `using` statements, metadata and comments.
- *
- * The editor lets a `.hx` file be created empty (from the FileSystem dock, an
- * external editor or a `touch`), exactly as it lets an empty GDScript be
- * created. Such a file has no type declaration yet, but it is not a syntax
- * error: it is a valid module that the user is about to fill in. Only a file
- * that already contains real code but no type is a genuine error. */
 bool tokens_are_header_only(const Vector<Token> &p_tokens) {
 	int i = 0;
 	while (i < p_tokens.size()) {
@@ -80,8 +70,6 @@ bool tokens_are_header_only(const Vector<Token> &p_tokens) {
 		}
 		if (token.type == TOK_IDENT && (token.text == "package" || token.text == "import" || token.text == "using")) {
 			i++;
-			// Skip to the terminating `;`. A header statement never contains a
-			// block, so a missing `;` simply runs to the end of the file.
 			while (i < p_tokens.size() && p_tokens[i].type != TOK_EOF &&
 					!(p_tokens[i].type == TOK_SYMBOL && p_tokens[i].text == ";")) {
 				i++;
@@ -94,8 +82,6 @@ bool tokens_are_header_only(const Vector<Token> &p_tokens) {
 	return true;
 }
 
-/* Doc comments are plain text: drop the leading `*` of each line and the
- * indentation, but keep the line breaks. */
 String clean_doc_comment(const String &p_text) {
 	String result;
 	for (const String &raw_line : p_text.split("\n")) {
@@ -130,7 +116,6 @@ public:
 	explicit Lexer(const String &p_source) :
 			source(p_source) {}
 
-	/* Filled by tokenize(); the parser attaches them to declarations. */
 	Vector<DocComment> doc_comments;
 
 	Vector<Token> tokenize() {
@@ -160,8 +145,6 @@ public:
 				continue;
 			}
 			if (c == '/' && index + 1 < length && source[index + 1] == '*') {
-				// `/** ... */` documents the declaration that follows it;
-				// `/* ... */` and `/**/` are plain comments.
 				const bool is_doc = index + 2 < length && source[index + 2] == '*' &&
 						!(index + 3 < length && source[index + 3] == '/');
 				index += is_doc ? 3 : 2;
@@ -189,7 +172,6 @@ public:
 			token.offset = index;
 
 			if (c == '@') {
-				// Metadata: @:name
 				int start = index;
 				index++;
 				if (index < length && source[index] == ':') {
@@ -261,9 +243,6 @@ public:
 			}
 
 			token.type = TOK_SYMBOL;
-			// Keep multi-character operators together when they matter for
-			// type parsing (=>, ->, ?. are irrelevant to declarations but
-			// keeping them reduces token count).
 			String symbol = String::chr(c);
 			if (index + 1 < length) {
 				char32_t next = source[index + 1];
@@ -307,8 +286,6 @@ String clean_type(const String &p_type) {
 	return type;
 }
 
-/* Extracts the source text of a declaration initializer without running the
- * parser over it: the lexer gives reliable offsets. */
 String source_between(const String &p_source, const Vector<Token> &p_tokens, int p_from, int p_to) {
 	if (p_from < 0 || p_to < 0 || p_from >= p_tokens.size() || p_to >= p_tokens.size()) {
 		return String();
@@ -321,9 +298,6 @@ String source_between(const String &p_source, const Vector<Token> &p_tokens, int
 	return p_source.substr(start, end - start).strip_edges();
 }
 
-/* Splits an annotation's argument list on top-level commas. A comma inside a
- * quoted string (`@:exportEnum("Idle,Run")`) or inside nested brackets belongs
- * to the argument and must not split it. */
 Vector<String> split_meta_arguments(const String &p_arguments) {
 	Vector<String> parts;
 	String current;
@@ -361,7 +335,6 @@ Vector<String> split_meta_arguments(const String &p_arguments) {
 	return parts;
 }
 
-/* Removes the quotes around an annotation argument, when it has them. */
 String unquote_meta_argument(const String &p_argument) {
 	String value = p_argument.strip_edges();
 	if (value.length() >= 2 && ((value.begins_with("\"") && value.ends_with("\"")) || (value.begins_with("'") && value.ends_with("'")))) {
@@ -379,13 +352,10 @@ public:
 	}
 
 	Error parse() {
-		// Package declaration.
 		for (int i = 0; i < tokens.size(); i++) {
 			if (tokens[i].type == TOK_IDENT && tokens[i].text == "package") {
 				String package;
 				int j = i + 1;
-				// A dotted package is a sequence of identifiers separated by
-				// dots (`package game.sub;`), so the dots are part of the name.
 				while (j < tokens.size() && (tokens[j].type == TOK_IDENT || (tokens[j].type == TOK_SYMBOL && tokens[j].text == "."))) {
 					package += tokens[j].text;
 					j++;
@@ -401,9 +371,6 @@ public:
 			}
 		}
 
-		// Find the primary type declaration. A script file is normally a
-		// `class`, but a `.hx` file may hold only an `enum`, a `typedef` or an
-		// `interface`; those are indexed too, so completion can see them.
 		int class_index = -1;
 		static const char *PRIMARY_KEYWORDS[] = { "class", "abstract", nullptr };
 		static const char *FALLBACK_KEYWORDS[] = { "enum", "interface", "typedef", nullptr };
@@ -418,8 +385,6 @@ public:
 				} else if (token.type == TOK_SYMBOL && token.text == "}") {
 					depth--;
 				} else if (depth == 0 && token.type == TOK_IDENT) {
-					// An `enum abstract` must not be mistaken for an
-					// `abstract` declaration.
 					if (token.text == "abstract" && i > 0 && tokens[i - 1].type == TOK_IDENT && tokens[i - 1].text == "enum") {
 						continue;
 					}
@@ -437,9 +402,6 @@ public:
 		}
 		if (class_index < 0) {
 			if (tokens_are_header_only(tokens)) {
-				// Empty or header-only module (a freshly created `.hx`, or a
-				// file whose class has not been written yet). It is valid, but
-				// has no type: `can_instantiate()` reports that separately.
 				info.valid = true;
 				info.name = String();
 				info.fq_name = String();
@@ -453,8 +415,6 @@ public:
 		info.is_abstract = keyword == "abstract";
 		info.class_line = tokens[class_index].line;
 		info.doc = doc_for_offset(tokens[class_index].offset);
-		// Collect metadata preceding the class, including annotations that are
-		// separated from it by imports.
 		for (int i = class_index - 1; i >= 0; i--) {
 			if (tokens[i].type == TOK_META) {
 				apply_metadata(tokens[i].text, info.is_tool, info.is_abstract, info.is_global_class);
@@ -467,8 +427,6 @@ public:
 
 		int i = class_index + 1;
 		if (keyword == "enum" && i < tokens.size() && tokens[i].type == TOK_IDENT && tokens[i].text == "abstract") {
-			// `enum abstract Name(...)`: the values are declared with `var`,
-			// and they are reached through the type (`Name.Value`).
 			info.is_abstract = true;
 			i++;
 		}
@@ -481,11 +439,6 @@ public:
 		i++;
 
 		if (keyword == "typedef") {
-			/* `typedef Name = SomeType;` aliases another type, so the members
-			 * of the alias are those of the target. Generic parameters may sit
-			 * between the name and the `=` (`typedef Map<K, V> = ...`). A body
-			 * instead of a target (`typedef Point = { x:Float }`) is parsed
-			 * further down like a structure. */
 			int j = i;
 			int angle = 0;
 			bool found_equals = false;
@@ -531,7 +484,6 @@ public:
 					base += tokens[i].text;
 					i++;
 				} else if (tokens[i].type == TOK_SYMBOL && tokens[i].text == "<") {
-					// Generic base class: skip to the matching '>'.
 					int nested = 0;
 					while (i < tokens.size() && tokens[i].type != TOK_EOF) {
 						if (tokens[i].text == "<") {
@@ -555,7 +507,6 @@ public:
 		info.fq_name = info.package.is_empty() ? info.name : info.package + "." + info.name;
 		info.valid = true;
 
-		// Find the type body.
 		while (i < tokens.size() && !(tokens[i].type == TOK_SYMBOL && tokens[i].text == "{")) {
 			i++;
 		}
@@ -570,10 +521,6 @@ public:
 		} else if (keyword == "typedef") {
 			body_end = parse_structure_body(i);
 		} else {
-			// `enum abstract` values are reached through the type, and
-			// interface members are implicitly public and static-like in Haxe
-			// completion terms; both are recorded as static so `Name.` lists
-			// them.
 			force_static_members = keyword == "enum";
 			body_end = parse_body(i);
 			force_static_members = false;
@@ -582,9 +529,6 @@ public:
 		return OK;
 	}
 
-	/* Enum constructors: `Red;`, `Rgb(r:Int, g:Int, b:Int);`. A constructor
-	 * without arguments is recorded as a static value (`Color.Red`); one with
-	 * arguments as a static function, so completion inserts `Rgb(`. */
 	int parse_enum_body(int p_index) {
 		int depth = 1;
 		int i = p_index;
@@ -622,7 +566,6 @@ public:
 					continue;
 				}
 				record_enum_constructor(i);
-				// Skip the constructor's argument list.
 				int j = i + 1;
 				if (j < tokens.size() && tokens[j].type == TOK_SYMBOL && tokens[j].text == "(") {
 					int nested = 0;
@@ -656,12 +599,10 @@ public:
 		function.is_static = true;
 		int i = p_name_index + 1;
 		if (i < tokens.size() && tokens[i].type == TOK_SYMBOL && tokens[i].text == "(") {
-			// Reuse the argument walker so completion can hint the signature.
 			parse_function_arguments(i, function);
 			functions_target->push_back(function);
 			return;
 		}
-		// A bare constructor is used as a value, not a call.
 		HaxeMemberInfo member;
 		member.name = function.name;
 		member.line = function.line;
@@ -670,9 +611,6 @@ public:
 		variables_target->push_back(member);
 	}
 
-	/* Anonymous structure in a `typedef` (`typedef Point = { x:Float, y:Float }`).
-	 * Fields may be separated by `,` or `;` and written with or without the
-	 * `var` keyword; functions are parsed as usual. */
 	int parse_structure_body(int p_index) {
 		int depth = 1;
 		int i = p_index;
@@ -709,7 +647,6 @@ public:
 				continue;
 			}
 			if (token.type == TOK_IDENT) {
-				// `x:Float`
 				int colon = i + 1;
 				if (colon < tokens.size() && tokens[colon].type == TOK_SYMBOL && tokens[colon].text == ":") {
 					HaxeMemberInfo member;
@@ -726,10 +663,6 @@ public:
 		return i;
 	}
 
-	/* Top level types declared after the primary class. Haxe allows several
-	 * types per file; they are imported as `package.FileName.Type` and are
-	 * visible from the declaring file. Their members are parsed with the same
-	 * routines as the primary class so completion and lookup can use them. */
 	void parse_secondary_types(int p_from) {
 		int depth = 0;
 		for (int i = p_from; i < tokens.size(); i++) {
@@ -754,11 +687,8 @@ public:
 		}
 	}
 
-	/* Parses one secondary type starting at its keyword and returns the index
-	 * of the last token it consumed. */
 	int parse_secondary_type(int p_keyword) {
 		int name_index = p_keyword + 1;
-		// `enum abstract Name(...)` names the type after two keywords.
 		if (tokens[p_keyword].text == "enum" && name_index < tokens.size() && tokens[name_index].type == TOK_IDENT && tokens[name_index].text == "abstract") {
 			name_index++;
 		}
@@ -778,13 +708,10 @@ public:
 		}
 
 		int i = name_index + 1;
-		// Skip generic parameters and an `enum abstract`'s underlying type.
 		while (i < tokens.size() && !(tokens[i].type == TOK_SYMBOL && (tokens[i].text == "{" || tokens[i].text == ";"))) {
 			i++;
 		}
 		if (i >= tokens.size() || tokens[i].text == ";") {
-			// A `typedef Name = Other;` alias: the members are those of the
-			// aliased type. Generic parameters may sit before the `=`.
 			if (keyword == "typedef") {
 				int equals = -1;
 				int angle = 0;
@@ -813,7 +740,6 @@ public:
 			return i;
 		}
 
-		// The body starts at `{`; `extends` comes before it.
 		for (int j = name_index + 1; j < i; j++) {
 			if (tokens[j].type == TOK_IDENT && tokens[j].text == "extends") {
 				String base;
@@ -851,7 +777,6 @@ public:
 		info.secondary_types.push_back(p_type);
 	}
 
-	/* Routes member declarations to the type currently being parsed. */
 	void set_targets(Vector<HaxeMemberInfo> &p_members, Vector<HaxeMemberInfo> &p_variables, Vector<HaxeFunctionInfo> &p_functions) {
 		members_target = &p_members;
 		variables_target = &p_variables;
@@ -873,10 +798,6 @@ private:
 	}
 	Vector<Token> tokens;
 
-	/* Doc comment attached to the declaration that starts at `p_offset`.
-	 * A doc comment belongs to the next declaration; only blank lines and
-	 * annotation lines (`@:export`, `@:tool`, ...) may sit in between, since
-	 * those describe the declaration as well. */
 	String doc_for_offset(int p_offset) {
 		for (int i = doc_comments.size() - 1; i >= 0; i--) {
 			const DocComment &comment = doc_comments[i];
@@ -887,9 +808,6 @@ private:
 			int start = comment.end_offset;
 			while (start < p_offset) {
 				int end = source.find_char('\n', start);
-				// The line the declaration starts on holds whatever precedes
-				// the declaration itself (`public`, `override`, ...), so only
-				// whole lines in between are checked for foreign code.
 				if (end < 0 || end >= p_offset) {
 					break;
 				}
@@ -905,18 +823,11 @@ private:
 		return String();
 	}
 
-	/* Where `parse_variable` / `parse_function` append. They point at the
-	 * primary class while its body is parsed and at the secondary type being
-	 * parsed otherwise. */
 	Vector<HaxeMemberInfo> *members_target = nullptr;
 	Vector<HaxeMemberInfo> *variables_target = nullptr;
 	Vector<HaxeFunctionInfo> *functions_target = nullptr;
 
-	/* Set while an `enum abstract` body is parsed: its values are reached
-	 * through the type, so they are recorded as static. */
 	bool force_static_members = false;
-	/* The type whose body is being parsed; enum constructor values are typed
-	 * with it. */
 	String current_type_name;
 
 	void apply_metadata(const String &p_meta, bool &r_tool, bool &r_abstract, bool &r_global_class) {
@@ -931,15 +842,11 @@ private:
 		}
 	}
 
-	/* Parses a class body starting at the token after its `{`. Returns the
-	 * index of the token after the closing `}`. */
 	int parse_body(int p_index) {
 		int depth = 1;
 		int i = p_index;
 		Vector<String> metadata;
 		Vector<String> metadata_arguments;
-		// `static` is a plain keyword, not a metadata, so it is tracked while
-		// walking the modifiers that precede a declaration.
 		bool is_static_member = false;
 
 		while (i < tokens.size() && depth > 0) {
@@ -991,9 +898,6 @@ private:
 			}
 
 			if (token.type == TOK_IDENT && (token.text == "var" || token.text == "final")) {
-				// `final name = ...;` declares a field without the `var`
-				// keyword; it is parsed like `var` so it still completes and
-				// (with `@:export`) reaches the Inspector.
 				parse_variable(i, metadata, metadata_arguments, is_static_member);
 				metadata.clear();
 				metadata_arguments.clear();
@@ -1051,10 +955,6 @@ private:
 		return String();
 	}
 
-	/* The whole argument text of an annotation, with its quotes removed.
-	 * Hint strings are comma separated, and both spellings produce the same
-	 * value: one quoted list (`@:exportEnum("Idle,Run")`) and one quoted value
-	 * per entry (`@:exportEnum("Idle", "Run")`). */
 	String meta_text(const Vector<String> &p_metadata, const Vector<String> &p_arguments, const String &p_name) const {
 		for (int i = 0; i < p_metadata.size(); i++) {
 			if (p_metadata[i] != p_name) {
@@ -1117,17 +1017,9 @@ private:
 				member.default_value = Variant();
 			}
 		}
-		// Without an explicit `:Type`, the initializer still tells the editor
-		// what the variable holds (`@:export var speed = 120.0` is a Float),
-		// so the Inspector shows a real editor and completion reaches the
-		// members of `var node = new Node()`. A declaration whose initializer
-		// carries no type information stays untyped.
 		if (member.type.is_empty() && !member.default_source.is_empty()) {
 			member.type = haxe_infer_initializer_type(member.default_source);
 		}
-		// An export hint is enough on its own: `@:exportRange(...) var speed`
-		// is an exported property, exactly like `@:export @:exportRange(...)`.
-		// Requiring both made the hint silently do nothing.
 		const bool has_export_hint = has_meta(p_metadata, "@:exportRange") ||
 				has_meta(p_metadata, "@:exportEnum") || has_meta(p_metadata, "@:exportFile") ||
 				has_meta(p_metadata, "@:exportDir") || has_meta(p_metadata, "@:exportMultiline");
@@ -1153,12 +1045,6 @@ private:
 			member.hint = PROPERTY_HINT_MULTILINE_TEXT;
 		}
 
-		// Static variables are not engine properties: hxcpp keeps them in the
-		// class-wide `__GetStatic`/`__SetStatic` tables, which an instance
-		// cannot reach through `__Field`. Exporting one would therefore fail
-		// on every Inspector refresh, so only instance variables become
-		// inspector properties. The variable itself stays visible to the
-		// parser and to completion.
 		if (member.exported && !member.is_static) {
 			members_target->push_back(member);
 		}
@@ -1203,14 +1089,12 @@ private:
 		functions_target->push_back(function);
 	}
 
-	/* Parses a parameter list starting at the `(`. Returns the index just past
-	 * the matching `)`. */
 	int parse_function_arguments(int p_index, HaxeFunctionInfo &r_function) {
 		int i = p_index + 1;
 		int depth = 1;
 		String argument_name;
 		String argument_type;
-		int state = 0; // 0 = name, 1 = type, 2 = default
+		int state = 0;
 		while (i < tokens.size() && depth > 0) {
 			const Token &token = tokens[i];
 			if (token.type == TOK_SYMBOL && token.text == "(") {
@@ -1234,8 +1118,6 @@ private:
 					argument_type = String();
 					state = 1;
 				} else if (state == 1 && token.type == TOK_SYMBOL && token.text == ":") {
-					// The type starts after the colon; `read_type` would
-					// otherwise stop on the colon itself and yield nothing.
 					int type_index = i + 1;
 					argument_type = read_type(type_index);
 					state = 3;
@@ -1277,8 +1159,6 @@ private:
 					break;
 				}
 			} else if (token.type == TOK_SYMBOL && token.text == ",") {
-				// A comma only continues the type inside generic arguments
-				// (`Map<String, Int>`); at the top level it ends it.
 				if (nested <= 0) {
 					break;
 				}
@@ -1321,7 +1201,6 @@ private:
 		while (i < tokens.size() && !(tokens[i].type == TOK_SYMBOL && tokens[i].text == "(")) {
 			i++;
 		}
-		// Skip the parameter list.
 		int depth = 0;
 		while (i < tokens.size()) {
 			if (tokens[i].type == TOK_SYMBOL && tokens[i].text == "(") {
@@ -1335,7 +1214,6 @@ private:
 			}
 			i++;
 		}
-		// Skip a return type annotation.
 		while (i < tokens.size() && tokens[i].type != TOK_EOF) {
 			if (tokens[i].type == TOK_SYMBOL && tokens[i].text == "{") {
 				break;
@@ -1364,7 +1242,7 @@ private:
 	}
 };
 
-} // namespace
+} //namespace
 
 MethodInfo HaxeFunctionInfo::to_method_info() const {
 	MethodInfo method;
@@ -1595,8 +1473,6 @@ Variant::Type haxe_type_to_variant(const String &p_type, String &r_class_name) {
 		return Variant::PACKED_VECTOR4_ARRAY;
 	}
 
-	// Anything else is treated as an engine object class (or a project script
-	// class, which is validated by the parser / class discovery).
 	if (type.contains("<")) {
 		type = type.substr(0, type.find("<"));
 	}
@@ -1693,8 +1569,6 @@ String haxe_infer_initializer_type(const String &p_source) {
 		return String();
 	}
 
-	// `new SomeType(...)` (or `new game.SomeType(...)`): the declared type is
-	// the constructed class. A generic argument list is dropped.
 	if (source.begins_with("new ") || source.begins_with("new\t")) {
 		String rest = source.substr(3).strip_edges();
 		String name;
@@ -1709,9 +1583,6 @@ String haxe_infer_initializer_type(const String &p_source) {
 		return name;
 	}
 
-	// Collection literals. The element types are not known without a type
-	// checker, so they are left as `Dynamic`, which still tells the Inspector
-	// (and completion) that the value is a collection.
 	if (source.begins_with("[")) {
 		return "Array<Dynamic>";
 	}
@@ -1719,8 +1590,6 @@ String haxe_infer_initializer_type(const String &p_source) {
 		return "Dictionary";
 	}
 
-	// Literals and the math value constructors (`Vector2(1, 2)`, `Color(...)`)
-	// are evaluated by the same helper the default-value parser uses.
 	bool ok = false;
 	Variant literal = haxe_eval_literal(source, ok);
 	if (!ok || literal.get_type() == Variant::NIL) {
@@ -1763,7 +1632,6 @@ Variant haxe_eval_literal(const String &p_source, bool &r_ok) {
 		return (int64_t)source.to_int();
 	}
 
-	// Constructor literals for the common math types.
 	struct Constructor {
 		const char *name;
 		Variant::Type type;

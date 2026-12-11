@@ -186,9 +186,6 @@ Array HaxeApiIndex::get_declared_members(const String &p_name) {
 			member["static"] = method.size() > 3 ? method[3] : Variant();
 			member["virtual"] = method.size() > 4 ? method[4] : Variant();
 			member["vararg"] = method.size() > 5 ? method[5] : Variant();
-			/* The parameter names of the generated method, used by call
-			 * hints. Older metadata without them yields an empty list, and a
-			 * consumer must fall back to the type. */
 			member["arg_names"] = method.size() > 6 ? method[6] : Variant(Array());
 			member["kind"] = (member["static"].operator bool()) ? "static_method" : "method";
 			member["owner"] = p_name;
@@ -215,10 +212,6 @@ Array HaxeApiIndex::get_declared_members(const String &p_name) {
 		member["owner"] = p_name;
 		result.push_back(member);
 	}
-	// A singleton class is not constructed with `new`: the generated bindings
-	// expose both `instance()` and the `singleton` property, both resolving the
-	// engine-owned object through `Native.singleton`, so they are offered as
-	// static members here.
 	const String singleton_name = info.get("singleton", String());
 	if (!singleton_name.is_empty()) {
 		Dictionary instance_member;

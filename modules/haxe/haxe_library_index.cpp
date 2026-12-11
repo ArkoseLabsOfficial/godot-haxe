@@ -48,28 +48,13 @@ HaxeLibraryIndex *HaxeLibraryIndex::get_singleton() {
 void HaxeLibraryIndex::index() {
 	indexed = true;
 
-	// An exported game has no usable project directory to scan: the `haxelib/`
-	// copies are shipped as empty `.hx` stubs and `globalize_path("res://")` is
-	// not a real path inside a pack, so the on-disk scan below could only walk
-	// `/haxelib` and log failures. Every library class a game can resolve -- a
-	// `@:globalClass` offered as a script, or the base of a project class -- is
-	// already described by the packaged script metadata
-	// (`res://haxe/scripts.json`), which is the game's index. Leaving this one
-	// empty keeps the runtime lookups off the filesystem entirely.
 	if (HaxeProject::uses_packaged_metadata()) {
 		return;
 	}
 
 	Vector<HaxeBuild::Library> libraries;
-	// What is on disk is the source of truth, exactly as for the Haxelib
-	// manager: a library that is installed but not (yet) written to haxe.json
-	// still has to complete.
 	HaxeBuild::list_installed_libraries(libraries);
 
-	// The machine wide repository is only ever consulted when the project
-	// explicitly opts in. `resolve_dependencies` is the one place that knows
-	// how to ask haxelib for the global path, so its global entries are merged
-	// in; local libraries are already covered above.
 	if (HaxeProject::allows_global_haxelib()) {
 		Vector<HaxeBuild::Library> resolved;
 		String resolution_error;
@@ -135,7 +120,6 @@ void HaxeLibraryIndex::add_type(const String &p_fq_name, const String &p_path) {
 	if (!declarations.has(p_fq_name)) {
 		declarations.push_back(p_fq_name);
 	}
-	// Record every ancestor package so `import` completion can walk them.
 	String package = p_fq_name;
 	int separator = package.rfind(".");
 	while (separator > 0) {
@@ -173,8 +157,6 @@ bool HaxeLibraryIndex::resolve_type_name(const String &p_name, String &r_fq_name
 		r_fq_name = p_name;
 		return true;
 	}
-	// A bare name resolves when every library agrees on one full name; an
-	// ambiguous name is left to the compiler instead of guessing.
 	if (short_name_types.has(p_name) && short_name_types[p_name].size() == 1) {
 		r_fq_name = short_name_types[p_name][0];
 		return true;

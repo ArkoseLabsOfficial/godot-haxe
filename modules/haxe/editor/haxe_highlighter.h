@@ -32,14 +32,6 @@
 
 #include "editor/script/syntax_highlighters.h"
 
-/* Syntax highlighting for `.hx` files in the script editor.
- *
- * The grammar is Haxe's, not GDScript's: `//` and block comments, both quote
- * styles, `@:metadata`, `#if` conditional compilation and `$` interpolation.
- * Engine and project types come from the same sources the language itself
- * uses (the class database and the project source index), so a regenerated
- * binding set is highlighted without any extra registration.
- */
 class HaxeSyntaxHighlighter : public EditorSyntaxHighlighter {
 	GDCLASS(HaxeSyntaxHighlighter, EditorSyntaxHighlighter)
 
@@ -94,8 +86,6 @@ private:
 	Color comment_color;
 
 	void add_color_region(ColorRegion::Type p_type, const String &p_start_key, const String &p_end_key, const Color &p_color, bool p_line_only = false);
-	/* Dedicated coloring for `import`/`using`/`package` lines, whose dotted
-	 * path is a type reference rather than member access. */
 	Dictionary _highlight_import_line(const String &p_line);
 	Dictionary _highlight_directive_line(int p_start);
 

@@ -49,7 +49,6 @@ bool gd_is_ident_char(char32_t p_char) {
 	return gd_is_ident_start(p_char) || (p_char >= '0' && p_char <= '9');
 }
 
-/* Removes a trailing `#` comment, leaving `#` inside a string literal alone. */
 String strip_gdscript_comment(const String &p_line) {
 	bool in_string = false;
 	char32_t quote = 0;
@@ -85,8 +84,6 @@ int leading_indent(const String &p_line) {
 	return i;
 }
 
-/* Splits at top level separators (commas or `=`), ignoring the ones nested in
- * parentheses, brackets, braces or string literals. */
 Vector<String> split_top_level(const String &p_text, char32_t p_separator) {
 	Vector<String> parts;
 	int depth = 0;
@@ -123,8 +120,6 @@ Vector<String> split_top_level(const String &p_text, char32_t p_separator) {
 	return parts;
 }
 
-/* The index of the top level `=` of a default value, or -1. Used with `:=`,
- * where the type is inferred from the default. */
 int find_default_separator(const String &p_text) {
 	int depth = 0;
 	bool in_string = false;
@@ -167,17 +162,12 @@ int find_default_separator(const String &p_text) {
 	return -1;
 }
 
-/* Maps a GDScript type to the Haxe type the generated stub (and completion)
- * uses. Engine classes are qualified (`godot.Node2D`); a name that is not an
- * engine class is a project class and stays bare, since the stub for it lives
- * in the top level package and Haxe makes those visible everywhere. */
 String gdscript_type_to_haxe(const String &p_type) {
 	String type = p_type.strip_edges();
 	if (type.is_empty()) {
 		return "Dynamic";
 	}
 	if (type.contains("|")) {
-		// Union types have no single Haxe type; keep the value dynamic.
 		return "Dynamic";
 	}
 	int bracket = type.find("[");
@@ -210,7 +200,6 @@ String gdscript_type_to_haxe(const String &p_type) {
 		return "String";
 	}
 	if (type == "StringName" || type == "NodePath") {
-		// The generated bindings map both to Haxe `String`.
 		return "String";
 	}
 	if (type == "Variant" || type == "Nil") {
@@ -237,7 +226,6 @@ String gdscript_type_to_haxe(const String &p_type) {
 	return type;
 }
 
-/* Best effort type of a GDScript default value, used for `var x := value`. */
 String infer_gdscript_literal_type(const String &p_value) {
 	String value = p_value.strip_edges();
 	if (value.is_empty()) {
@@ -290,8 +278,6 @@ String infer_gdscript_literal_type(const String &p_value) {
 	return "Dynamic";
 }
 
-/* Parses one argument of a GDScript signature: `name`, `name: type`,
- * `name = default`, `name: type = default` or `name := default`. */
 HaxeArgumentInfo parse_gdscript_argument(const String &p_text) {
 	HaxeArgumentInfo argument;
 	String text = p_text.strip_edges();
@@ -324,7 +310,6 @@ HaxeArgumentInfo parse_gdscript_argument(const String &p_text) {
 	return argument;
 }
 
-/* Splits a declaration line into its name and, when written, its type. */
 void split_gdscript_declaration(const String &p_text, String &r_name, String &r_type) {
 	String text = p_text.strip_edges();
 	String default_value;
@@ -333,7 +318,6 @@ void split_gdscript_declaration(const String &p_text, String &r_name, String &r_
 		default_value = text.substr(separator + 1).strip_edges();
 		String head = text.substr(0, separator).strip_edges();
 		if (head.ends_with(":")) {
-			// `var x := value`: the type is inferred from the initializer.
 			head = head.substr(0, head.length() - 1).strip_edges();
 			r_type = infer_gdscript_literal_type(default_value);
 		}
@@ -356,7 +340,6 @@ void split_gdscript_declaration(const String &p_text, String &r_name, String &r_
 	}
 }
 
-/* The text between the first `(` and its matching `)`, or an empty string. */
 bool extract_parenthesized(const String &p_text, String &r_inner, int &r_close) {
 	int open = p_text.find("(");
 	if (open < 0) {
@@ -396,7 +379,7 @@ bool extract_parenthesized(const String &p_text, String &r_inner, int &r_close) 
 	return false;
 }
 
-} // namespace
+} //namespace
 
 Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeClassInfo &r_info) {
 	r_info = HaxeClassInfo();
@@ -416,9 +399,6 @@ Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeCl
 		if (stripped.is_empty() || stripped.begins_with("#")) {
 			continue;
 		}
-		// Only class level declarations belong to the class: anything indented
-		// is a member of a function body, a nested class, or a multiline
-		// expression.
 		if (leading_indent(raw) > 0) {
 			continue;
 		}
@@ -433,7 +413,6 @@ Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeCl
 				cursor++;
 			}
 			String annotation = content.substr(1, cursor - 1);
-			// An annotation may carry an argument list (`@export_range(0, 10)`).
 			if (cursor < content.length() && content[cursor] == '(') {
 				int depth = 0;
 				bool in_string = false;
@@ -477,7 +456,6 @@ Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeCl
 		if (content.is_empty()) {
 			continue;
 		}
-		// `@export var x` puts the annotation and the declaration on one line.
 		bool exported = pending_export;
 		pending_export = false;
 
@@ -500,7 +478,6 @@ Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeCl
 			function.name = content.substr(String("static func ").length()).strip_edges();
 			function.is_static = true;
 			function.line = index;
-			// Everything up to `(` is the name.
 			int paren = function.name.find("(");
 			bool ok = false;
 			if (paren >= 0) {
@@ -632,8 +609,6 @@ Error parse_gdscript_source(const String &p_source, const String &p_path, HaxeCl
 		pending_export = false;
 	}
 
-	// A file without `class_name` is still a valid script; the completion only
-	// offers it when it is registered as a global class.
 	if (!saw_declaration && r_info.name.is_empty()) {
 		r_info.valid = true;
 	}
@@ -680,16 +655,12 @@ void HaxeGDScriptLibrary::index() {
 	}
 	names.sort();
 
-	// Resolve the stub base once every class is known: a GDScript class extends
-	// the stub of its GDScript base when there is one, and the engine binding
-	// otherwise.
 	for (KeyValue<String, HaxeGDScriptEntry> &item : entries) {
 		HaxeGDScriptEntry &entry = item.value;
 		if (!entry.declared_base.is_empty() && entries.has(entry.declared_base)) {
 			entry.stub_base = entry.declared_base;
 			continue;
 		}
-		// A path base (`extends "res://other.gd"`) names the class by file.
 		String resolved;
 		if (entry.declared_base.contains("/")) {
 			for (const KeyValue<String, HaxeGDScriptEntry> &other : entries) {
@@ -788,8 +759,6 @@ Error HaxeGDScriptLibrary::generate_stubs(const String &p_dir, String &r_error) 
 	}
 
 	MutexLock lock(mutex);
-	// Parse every class once; the reserved set of a derived stub needs the
-	// members of its GDScript ancestors.
 	HashMap<String, HaxeClassInfo> infos;
 	for (const KeyValue<String, HaxeGDScriptEntry> &item : entries) {
 		Error read_error = OK;
@@ -814,13 +783,11 @@ Error HaxeGDScriptLibrary::generate_stubs(const String &p_dir, String &r_error) 
 			continue;
 		}
 		HashSet<String> reserved;
-		// Engine members the base already declares.
 		if (HaxeApiIndex::get_singleton()->ensure_loaded()) {
 			for (const String &member : HaxeApiIndex::get_singleton()->get_member_names(entry.native_base)) {
 				reserved.insert(member);
 			}
 		}
-		// Members of the GDScript ancestors, so a redeclaration is skipped.
 		String ancestor = entry.declared_base;
 		int guard = 0;
 		while (!ancestor.is_empty() && infos.has(ancestor) && guard++ < 64) {
@@ -848,8 +815,6 @@ Error HaxeGDScriptLibrary::generate_stubs(const String &p_dir, String &r_error) 
 		file->store_string(stub);
 	}
 
-	// Drop the stubs of classes that were removed (a renamed or deleted
-	// `class_name`). Only files carrying the generated marker are touched.
 	String marker = "// Generated by the Haxe Godot module from the GDScript class";
 	for (const String &file : DirAccess::get_files_at(p_dir)) {
 		if (!file.ends_with(".hx")) {
@@ -919,8 +884,6 @@ String generate_gdscript_stub(const HaxeGDScriptEntry &p_entry, const HaxeClassI
 		}
 		String return_type = function.return_type.is_empty() ? String("Void") : function.return_type;
 
-		// An omitted optional argument becomes `null` in Haxe; the call has to
-		// drop the trailing ones so GDScript applies its own defaults.
 		String arguments_expr = "[";
 		for (int i = 0; i < function.arguments.size(); i++) {
 			arguments_expr += (i == 0 ? "" : ", ") + function.arguments[i].name;

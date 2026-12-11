@@ -76,15 +76,7 @@ Vector<String> HaxeProject::indexed_files;
 uint64_t HaxeProject::index_check_time = 0;
 static uint64_t index_rebuild_count = 0;
 bool HaxeProject::packaged_metadata_loaded = false;
-/* Set by the engine tests through `set_packaged_metadata_for_testing()`. It
- * overrides the default in both directions, which is why it is not guarded by
- * `TOOLS_ENABLED`: a `tests=yes` template build is also not an exported game,
- * and the tests that exercise the exported-game path need to turn it back on
- * there too. Nothing outside the tests calls the setter. */
 static bool packaged_metadata_forced = false;
-/* Tri-state cache for the runtime detection in `uses_packaged_metadata()`:
- * -1 not decided yet, 0 a project, 1 an exported game. It is reset together
- * with `packaged_metadata_loaded` so the engine tests can flip the answer. */
 static int packaged_metadata_detected = -1;
 
 static String absolute_project_path(const String &p_setting, const String &p_default) {
@@ -98,9 +90,6 @@ static String absolute_project_path(const String &p_setting, const String &p_def
 	return HaxeProject::get_project_root().path_join(path).simplify_path();
 }
 
-/* The project name reduced to characters a file name and a C identifier can
- * hold, shared by the build output and the packaged library so both agree on
- * `<Name>` and only the extension differs per platform. */
 static String sanitized_project_name() {
 	String project_name = GLOBAL_GET("application/config/name");
 	if (project_name.is_empty()) {
@@ -135,15 +124,9 @@ Error HaxeProject::remove_directory(const String &p_path) {
 		dir->set_include_hidden(true);
 		dir->list_dir_begin();
 		for (String entry = dir->get_next(); !entry.is_empty(); entry = dir->get_next()) {
-			// `get_next()` also yields the navigational entries, and recursing
-			// into ".." would walk up the tree forever.
 			if (entry == "." || entry == "..") {
 				continue;
 			}
-			// A symbolic link is deleted like a file even when it points at a
-			// directory: class-path aliases link to the project's source, and
-			// following them here would erase the user's files instead of the
-			// cache entry.
 			if (dir->current_is_dir() && !dir->is_link(entry)) {
 				directories.push_back(entry);
 			} else {
@@ -162,14 +145,11 @@ Error HaxeProject::remove_directory(const String &p_path) {
 }
 
 void HaxeProject::prune_directory(const String &p_root, int p_keep, const String &p_always_keep) {
-	// Newest first: the newest build is the one the editor loads, and the one
-	// right before it is the fallback for instances that are still running.
 	struct EntryAge {
 		String name;
 		bool is_directory = false;
 		uint64_t modified = 0;
 
-		// `Vector::sort()` uses this, so the newest entry ends up first.
 		bool operator<(const EntryAge &p_other) const { return modified > p_other.modified; }
 	};
 	Vector<EntryAge> ages;
@@ -181,8 +161,6 @@ void HaxeProject::prune_directory(const String &p_root, int p_keep, const String
 		dir->set_include_hidden(true);
 		dir->list_dir_begin();
 		for (String entry = dir->get_next(); !entry.is_empty(); entry = dir->get_next()) {
-			// Skip the navigational entries: they are not cache entries, and
-			// they would shift which builds count as the newest.
 			if (entry == "." || entry == "..") {
 				continue;
 			}
@@ -226,13 +204,6 @@ void HaxeProject::register_project_settings() {
 	if (!settings->has_setting(SETTING_HAXELIB_EXECUTABLE)) {
 		settings->set(SETTING_HAXELIB_EXECUTABLE, "haxelib");
 	}
-	// The two executable settings resolve `haxe` / `haxelib` from PATH and are
-	// identical on every platform, so they get no per-project UI: a "Toolchain"
-	// section in Project Settings only invites changing a value that never
-	// needs changing. The settings stay readable (and overridable in
-	// `project.godot`) for the rare setup that needs an absolute path.
-	// `add_hidden_prefix` aborts on a repeated prefix and this function runs
-	// once per language registration, so it is applied once.
 	static bool toolchain_hidden = false;
 	if (!toolchain_hidden) {
 		settings->add_hidden_prefix("haxe/toolchain/");
@@ -260,14 +231,10 @@ void HaxeProject::register_project_settings() {
 		settings->set(SETTING_DEBUG_SYMBOLS, true);
 	}
 
-	// Ensure the settings are visible with their defaults, matching how the
-	// C# module exposes its build configuration.
 	for (const char *name : { SETTING_SOURCE_DIR, SETTING_HAXELIB_DIR, SETTING_BUILD_DIR,
 				 SETTING_HAXE_EXECUTABLE, SETTING_HAXELIB_EXECUTABLE, SETTING_DEFINES, SETTING_EXTRA_ARGS, SETTING_DCE,
 				 SETTING_ALLOW_GLOBAL_HAXELIB, SETTING_BUILD_ON_RUN, SETTING_RELOAD_ON_SAVE, SETTING_DEBUG_SYMBOLS }) {
 		settings->set_initial_value(name, settings->get(name));
-		// The module reads these on every build and does not tolerate their
-		// absence, so the Project Settings dialog must not delete them.
 		settings->set_setting_protected(name);
 	}
 }
@@ -500,6 +467,7 @@ String HaxeProject::get_build_dir() {
 const char *const HaxeProject::WEB_TARGET = "wasm32";
 const char *const HaxeProject::WEB_THREADS_TARGET = "wasm32-threads";
 const char *const HaxeProject::IOS_TARGET = "ios";
+const char *const HaxeProject::IOS_SIMULATOR_TARGET = "ios-simulator";
 
 bool HaxeProject::is_web_target(const String &p_abi) {
 	return p_abi == WEB_TARGET || p_abi == WEB_THREADS_TARGET;
@@ -510,19 +478,21 @@ bool HaxeProject::is_web_threads_target(const String &p_abi) {
 }
 
 bool HaxeProject::is_ios_target(const String &p_abi) {
-	return p_abi == IOS_TARGET;
+	return p_abi == IOS_TARGET || p_abi == IOS_SIMULATOR_TARGET;
+}
+
+bool HaxeProject::is_ios_simulator_target(const String &p_abi) {
+	return p_abi == IOS_SIMULATOR_TARGET;
 }
 
 String HaxeProject::get_config_dir(bool p_release, bool p_editor, const String &p_abi) {
 	String dir = get_build_dir();
 	dir = dir.path_join(p_editor ? "editor" : "game");
 	dir = dir.path_join(p_release ? "release" : "debug");
-	// Android object files and libraries are architecture specific, so every
-	// ABI gets its own directory; a shared one would hand one ABI's objects to
-	// another ABI's linker. The web target keeps its own directory for the same
-	// reason: wasm objects are not host objects.
 	if (!p_abi.is_empty()) {
-		if (is_ios_target(p_abi)) {
+		if (is_ios_simulator_target(p_abi)) {
+			dir = dir.path_join("ios-simulator");
+		} else if (is_ios_target(p_abi)) {
 			dir = dir.path_join("ios");
 		} else {
 			dir = dir.path_join(is_web_target(p_abi) ? "web" : "android").path_join(p_abi);
@@ -539,9 +509,6 @@ String HaxeProject::get_web_hxcpp_config_path(bool p_release, bool p_editor, con
 	return get_config_dir(p_release, p_editor, p_abi).path_join("hxcpp_config.xml");
 }
 
-/* The extension hxcpp gives the shared library it links. Each platform
- * toolchain sets its own (`toolchain/linux-toolchain.xml` uses `.dso`, the
- * MSVC one `.dll`, macOS `.dylib`), and Android a plain `.so`. */
 static String host_library_extension() {
 #ifdef WINDOWS_ENABLED
 	return ".dll";
@@ -558,13 +525,10 @@ String HaxeProject::get_library_base_name() {
 
 String HaxeProject::get_library_file_name(const String &p_abi) {
 	if (is_web_target(p_abi)) {
-		// Emscripten's `dll` linker names its output `<base>.so`, and the
-		// browser fetches the module by the name the game opens with dlopen,
-		// so no `lib` prefix is involved (that prefix is an Android APK rule).
 		return sanitized_project_name() + ".so";
 	}
 	if (is_ios_target(p_abi)) {
-		return sanitized_project_name() + ".a";
+		return sanitized_project_name() + (is_ios_simulator_target(p_abi) ? "-simulator" : String()) + ".a";
 	}
 	if (!p_abi.is_empty()) {
 		return "lib" + sanitized_project_name() + ".so";
@@ -581,11 +545,8 @@ String HaxeProject::get_hxcpp_output_file_name(const String &p_abi) {
 		return get_library_file_name(p_abi);
 	}
 	if (is_ios_target(p_abi)) {
-		return sanitized_project_name() + ".iphoneos-64.a";
+		return sanitized_project_name() + (is_ios_simulator_target(p_abi) ? ".iphonesim-64.a" : ".iphoneos-64.a");
 	}
-	// `toolchain/finish-setup.xml` sets `LIBEXTRA` per architecture and
-	// `toolchain/haxe-target.xml` appends it to the Android library name, so
-	// an arm64 build creates `lib<Name>-64.so`, not `lib<Name>.so`.
 	String suffix;
 	if (p_abi == "arm64-v8a") {
 		suffix = "-64";
@@ -596,8 +557,6 @@ String HaxeProject::get_hxcpp_output_file_name(const String &p_abi) {
 	} else if (p_abi == "x86_64") {
 		suffix = "-x86_64";
 	} else {
-		// An unknown ABI is rejected before a build starts, so its final name
-		// is only used to report a missing file.
 		return get_library_file_name(p_abi);
 	}
 	return "lib" + sanitized_project_name() + suffix + ".so";
@@ -607,8 +566,6 @@ String HaxeProject::get_versioned_library_path(bool p_release, bool p_editor, co
 	const String short_stamp = p_stamp.substr(0, 12);
 	const String builds = get_config_dir(p_release, p_editor, p_abi).path_join("builds");
 	if (!p_abi.is_empty()) {
-		// An Android library is packaged under the name the linker resolves,
-		// so the version moves into the directory instead of the file name.
 		return builds.path_join(short_stamp).path_join(get_library_file_name(p_abi));
 	}
 	const String base = sanitized_project_name() + "-" + short_stamp;
@@ -625,16 +582,8 @@ String HaxeProject::get_packaged_library_path() {
 
 String HaxeProject::extract_packaged_library() {
 #ifdef ANDROID_ENABLED
-	// Godot packages native libraries into the APK and the OS extracts them
-	// into the application's library directory at install time. The linker
-	// searches that directory for a bare soname, so no extraction is needed.
 	return get_android_library_soname();
 #elif defined(WEB_ENABLED)
-	// A browser has no writable native code directory: Emscripten's dlopen
-	// resolves a plain file name against the page the game is served from, so
-	// the web exporter ships the library next to index.html (as a shared
-	// object, which also registers it in the page's dynamic library list).
-	// Loading it is therefore a `dlopen("<Name>.so")` with no extraction step.
 	return get_library_file_name(WEB_TARGET);
 #else
 	const String source = get_packaged_library_path();
@@ -650,9 +599,6 @@ String HaxeProject::extract_packaged_library() {
 	const String extension = get_library_file_name().get_extension();
 	String target = dir.path_join(sanitized_project_name() + "-" + FileAccess::get_md5(source).substr(0, 12) + "." + extension);
 	if (FileAccess::exists(target)) {
-		// The name is derived from the contents, so an existing file is the
-		// same library. Reusing it also never overwrites a library a running
-		// process has already loaded.
 		return target;
 	}
 
@@ -687,17 +633,10 @@ void HaxeProject::prune_caches(const String &p_keep_support_dir) {
 		return;
 	}
 
-	// Versioned libraries: a build is copied to a new file every time so that
-	// running instances keep working, which means the directory grows with
-	// every compile. Keeping the newest few is enough for the editor to load
-	// the current build and for instances started right before a rebuild.
 	for (const bool editor : { false, true }) {
 		for (const bool release : { false, true }) {
 			Vector<String> abis;
 			abis.push_back(String());
-			// Android builds are per ABI; their versioned directories grow the
-			// same way and are pruned by the same rule. The web target keeps its
-			// own directory too.
 			for (const char *abi : { "armeabi-v7a", "arm64-v8a", "x86", "x86_64" }) {
 				abis.push_back(abi);
 			}
@@ -713,19 +652,12 @@ void HaxeProject::prune_caches(const String &p_keep_support_dir) {
 		}
 	}
 
-	// Support files embedded in the engine are extracted per manifest hash; a
-	// new engine build leaves the previous extraction behind.
 	String support_root = build_dir.path_join("support");
 	if (DirAccess::dir_exists_absolute(support_root)) {
 		prune_directory(support_root, 2, p_keep_support_dir);
 	}
 
 #ifdef TOOLS_ENABLED
-	// Earlier versions of this module kept their working files in the user data
-	// directory. Only the editor deletes them, and only when the project does
-	// not keep its own state there: a project path containing a space moves the
-	// launcher and the class-path aliases into these directories, and deleting
-	// them after every build would break the next one.
 	if (Engine::get_singleton()->is_editor_hint()) {
 		String data = OS::get_singleton()->get_data_path();
 		const bool project_state = project_state_is_space_free();
@@ -776,9 +708,6 @@ Vector<String> HaxeProject::get_extra_args() {
 
 String HaxeProject::get_dce() {
 	String dce = String(GLOBAL_GET(SETTING_DCE)).strip_edges().to_lower();
-	// The compiler accepts exactly these three; anything else (an empty
-	// setting, a typo) falls back to the default rather than being passed
-	// through and failing every build with an obscure message.
 	if (dce == "full" || dce == "std" || dce == "no") {
 		return dce;
 	}
@@ -814,9 +743,6 @@ void HaxeProject::rebuild_index() {
 	HashMap<String, String> new_names;
 	HashMap<String, SecondaryEntry> new_secondary;
 
-	// A rebuild may be triggered by a file being added or removed. Files whose
-	// previous parse is still valid are reused instead of being read and parsed
-	// again, so a rebuild is proportional to the change, not to the project.
 	HashMap<String, CacheEntry> previous;
 	{
 		MutexLock lock(cache_mutex);
@@ -898,8 +824,6 @@ void HaxeProject::rebuild_index() {
 }
 
 void HaxeProject::ensure_index() {
-	// A game has no usable sources (they are empty stubs) and its file set
-	// cannot change at run time, so the packaged manifest is the index.
 	if (uses_packaged_metadata()) {
 		bool needs_load = false;
 		{
@@ -920,10 +844,6 @@ void HaxeProject::ensure_index() {
 		if (!index_valid) {
 			needs_rebuild = true;
 		} else if (now - index_check_time >= 200) {
-			// Adding or deleting a source file does not invalidate the cache
-			// through the script editor callbacks, so the file set is
-			// re-checked periodically. The throttle keeps a directory walk out
-			// of the per-file hot path.
 			index_check_time = now;
 			Vector<String> files = scan_sources();
 			if (files.size() != indexed_files.size()) {
@@ -946,8 +866,6 @@ void HaxeProject::ensure_index() {
 bool HaxeProject::get_class_info(const String &p_path, HaxeClassInfo &r_info) {
 	ensure_index();
 	if (uses_packaged_metadata()) {
-		// The shipped `.hx` is an empty stub: the class description comes from
-		// the manifest loaded above, never from parsing the file.
 		MutexLock lock(cache_mutex);
 		HashMap<String, CacheEntry>::Iterator it = cache.find(p_path);
 		if (it == cache.end()) {
@@ -982,8 +900,6 @@ bool HaxeProject::get_class_info(const String &p_path, HaxeClassInfo &r_info) {
 	Error error = parse_haxe_source(source, p_path, entry.info);
 
 	MutexLock lock(cache_mutex);
-	// A stale entry can still know the names it used to expose; dropping them
-	// keeps a rename from leaving the old name mapped to this file.
 	HashMap<String, CacheEntry>::Iterator stale_entry = cache.find(p_path);
 	if (stale_entry != cache.end()) {
 		drop_names_for_path(stale_entry->value.info, p_path);
@@ -1001,8 +917,6 @@ bool HaxeProject::get_class_info(const String &p_path, HaxeClassInfo &r_info) {
 }
 
 void HaxeProject::drop_names_for_path(const HaxeClassInfo &p_info, const String &p_path) {
-	// Secondary types are dropped by index_secondary_types(); this removes the
-	// primary and fully qualified names of a file that was parsed again.
 	List<String> stale;
 	if (!p_info.fq_name.is_empty()) {
 		stale.push_back(p_info.fq_name);
@@ -1019,8 +933,6 @@ void HaxeProject::drop_names_for_path(const HaxeClassInfo &p_info, const String 
 }
 
 void HaxeProject::index_secondary_types(const HaxeClassInfo &p_info) {
-	// The file was parsed again: drop the entries that used to point at it, so
-	// renaming or deleting a secondary type cannot leave a stale class behind.
 	Vector<String> stale;
 	for (const KeyValue<String, SecondaryEntry> &entry : secondary_types) {
 		if (entry.value.path == p_info.path) {
@@ -1054,9 +966,6 @@ bool HaxeProject::get_class_info_by_name(const String &p_name, HaxeClassInfo &r_
 		if (it != name_to_path.end()) {
 			path = it->value;
 		} else {
-			// A type declared in the same file as another class (`Maina` in
-			// `Main.hx`) is reachable by its short name or through its import
-			// path (`game.Main.Maina`).
 			HashMap<String, SecondaryEntry>::Iterator secondary = secondary_types.find(p_name);
 			if (secondary == secondary_types.end()) {
 				return false;
@@ -1088,7 +997,6 @@ bool HaxeProject::get_class_info_by_name(const String &p_name, HaxeClassInfo &r_
 		r_info.base = type.base;
 		r_info.class_line = type.line;
 		r_info.is_abstract = type.is_abstract;
-		// The import path is what the compiler expects for a secondary type.
 		r_info.fq_name = file_info.fq_name + "." + type.name;
 		r_info.members = type.members;
 		r_info.variables = type.variables;
@@ -1105,17 +1013,6 @@ bool HaxeProject::resolve_class_info_by_name(const String &p_name, HaxeClassInfo
 		}
 		return true;
 	}
-	/* A project class may extend a class from an installed haxelib, and a
-	 * library class may in turn extend another library class or a Godot class.
-	 * Haxe libraries are ordinary class paths to the compiler, so the editor
-	 * has to follow the same chain: without this a project class extending a
-	 * library class could not resolve its native base and every `@:export`
-	 * member declared by the library would be missing from the Inspector.
-	 *
-	 * This is deliberately separate from `get_class_info_by_name`: that lookup
-	 * only answers for project types, so completion can keep trying the
-	 * engine, the standard library and the project before a library, and a
-	 * library type can never shadow one of those. */
 	if (HaxeLibraryIndex::get_singleton()->get_type_info(p_name, r_info)) {
 		if (r_path) {
 			*r_path = r_info.path;
@@ -1148,10 +1045,6 @@ void HaxeProject::invalidate(const String &p_path) {
 		name_to_path.clear();
 		return;
 	}
-	// Only this file's content changed. Marking the whole index invalid would
-	// make the next lookup reparse every source in the project, which turned a
-	// reload into an O(project) operation. The file set is unchanged, so the
-	// index stays valid and this one entry is re-read on demand.
 	HashMap<String, CacheEntry>::Iterator it = cache.find(p_path);
 	if (it != cache.end()) {
 		it->value.stale = true;
@@ -1174,9 +1067,6 @@ void HaxeProject::cache_class_info(const HaxeClassInfo &p_info) {
 		drop_names_for_path(existing->value.info, p_info.path);
 	}
 	entry.info = p_info;
-	// The editor parses unsaved text. Recording the on-disk timestamp keeps
-	// the entry valid until the file is actually written, at which point the
-	// stamp changes and it is parsed again from disk.
 	entry.modified = file_modified_time(p_info.path);
 	cache[p_info.path] = entry;
 	if (!p_info.fq_name.is_empty()) {
@@ -1188,23 +1078,11 @@ void HaxeProject::cache_class_info(const HaxeClassInfo &p_info) {
 	index_secondary_types(p_info);
 }
 
-/* ---- Packaged script metadata ------------------------------------------ */
-
-/* An exported game ships empty `.hx` stubs and this manifest: the compiled
- * library holds the code, while the manifest holds the class description the
- * engine needs to attach a script to a node (name, base, exported members,
- * signals). Keeping it out of the `.hx` files is what stops the export from
- * handing out the project's source, the same way Godot's C# export stubs out
- * `.cs` files (see `dotnet/include_scripts_content`). */
-
 static Dictionary member_to_dict(const HaxeMemberInfo &p_member) {
 	Dictionary dict;
 	dict["name"] = p_member.name;
 	dict["type"] = p_member.type;
 	dict["default_source"] = p_member.default_source;
-	// The default value can be any Variant (a resource path, an array, ...),
-	// which JSON cannot carry, so it round-trips through the engine's own
-	// text serialization.
 	dict["default_value"] = VariantUtilityFunctions::var_to_str(p_member.default_value);
 	dict["line"] = p_member.line;
 	dict["exported"] = p_member.exported;
@@ -1380,20 +1258,8 @@ bool HaxeProject::uses_packaged_metadata() {
 		return true;
 	}
 #ifdef TOOLS_ENABLED
-	// The editor (and a project run from it) always has the real sources and
-	// the build directory, even when the "game" is a `tests=yes` build the
-	// engine test suite drives with `--test`. There is no manifest in a
-	// project directory, and treating one as a game would break the editor.
 	return false;
 #else
-	// Decide from the game itself instead of from the build options. An
-	// exported game ships the manifest and empty `.hx` stubs, while a
-	// template built from source (Godot's workflows pass `tests=yes` to export
-	// templates too) keeps the real sources and has no manifest. Deciding this
-	// from the build options misclassified the latter as a game, so a real
-	// export parsed the empty stubs and lost every script. The engine tests
-	// still exercise both paths explicitly through
-	// `set_packaged_metadata_for_testing()`.
 	if (packaged_metadata_detected < 0) {
 		packaged_metadata_detected = FileAccess::exists(get_packaged_metadata_path()) ? 1 : 0;
 	}
@@ -1420,21 +1286,11 @@ String HaxeProject::serialize_script_metadata() {
 		if (!get_class_info(path, info) || !info.valid) {
 			continue;
 		}
-		// The engine opens scripts through `res://` paths, so the manifest is
-		// keyed the same way. `localize_path()` leaves a path outside the
-		// project unchanged, which keeps the document usable in tests.
 		const String key = ProjectSettings::get_singleton()->localize_path(path);
 		Dictionary entry = class_info_to_dict(info);
 		entry["path"] = key;
 		scripts_dict[key] = entry;
 	}
-	// A library class that can be attached like a project script (a
-	// `@:globalClass` reaching a Godot type) is shipped as an empty `.hx` stub
-	// as well, but it never appears in `scan_sources()`: the project
-	// `haxelib/` directory is `.gdignore`d, so it is not part of the export
-	// file list either. Its description has to be in the manifest, keyed by the
-	// same localized path a saved scene references, or a game cannot resolve
-	// the stub the exporter wrote for it.
 	HaxeLibraryIndex *libraries = HaxeLibraryIndex::get_singleton();
 	for (const LibraryGlobalClass &library : get_library_global_classes()) {
 		HaxeClassInfo info;
@@ -1480,8 +1336,6 @@ bool HaxeProject::load_script_metadata(const String &p_path) {
 		Dictionary entry_dict = scripts_dict[script_path];
 		CacheEntry entry;
 		entry.info = class_info_from_dict(entry_dict);
-		// The path is the key, so the document stays correct even if a script
-		// is moved without its stored path being updated.
 		entry.info.path = script_path;
 		if (!entry.info.valid) {
 			continue;
@@ -1524,7 +1378,6 @@ Vector<String> HaxeProject::get_library_script_classes() {
 	if (!libraries->ensure_indexed()) {
 		return names;
 	}
-	// A copy, because `get_type_info()` locks the index below.
 	const Vector<String> type_names = libraries->get_type_names();
 	for (const String &type_name : type_names) {
 		HaxeClassInfo info;
@@ -1534,8 +1387,6 @@ Vector<String> HaxeProject::get_library_script_classes() {
 		if (info.base.is_empty()) {
 			continue;
 		}
-		// Only a class that reaches an engine class is a script type; a plain
-		// Haxe class in a library is left to dead code elimination.
 		if (resolve_native_base(info).is_empty()) {
 			continue;
 		}
@@ -1545,8 +1396,6 @@ Vector<String> HaxeProject::get_library_script_classes() {
 	return names;
 }
 
-/* True when `p_path` is `p_dir` itself or lies below it. A plain prefix test
- * would also match a sibling directory whose name starts with `p_dir`. */
 static bool path_is_under_directory(const String &p_path, const String &p_dir) {
 	if (p_dir.is_empty()) {
 		return false;
@@ -1562,22 +1411,16 @@ Vector<HaxeProject::LibraryGlobalClass> HaxeProject::get_library_global_classes(
 	}
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	const String haxelib_dir = get_haxelib_dir();
-	// A copy, because `get_type_info()` locks the index below.
 	const Vector<String> type_names = libraries->get_type_names();
 	for (const String &type_name : type_names) {
 		HaxeClassInfo info;
 		if (!libraries->get_type_info(type_name, info) || !info.valid || info.is_abstract || !info.is_global_class) {
 			continue;
 		}
-		// Only a class that reaches an engine class can be a node/resource
-		// script; a plain Haxe class in a library stays out of the dialog.
 		const String native_base = resolve_native_base(info);
 		if (native_base.is_empty()) {
 			continue;
 		}
-		// A class from the machine wide repository is not part of the project:
-		// the editor could neither open it as a resource nor let a saved scene
-		// reference it. Only the project haxelib directory is eligible.
 		if (!path_is_under_directory(info.path, haxelib_dir)) {
 			continue;
 		}
@@ -1594,9 +1437,6 @@ Vector<HaxeProject::LibraryGlobalClass> HaxeProject::get_library_global_classes(
 }
 
 void HaxeProject::sync_library_global_classes() {
-	// Names this process registered, mapped to the path they were registered
-	// with. Only an entry that still matches is removed, so a project class
-	// that happens to share a name is never dropped.
 	static HashMap<String, String> registered;
 
 	const Vector<LibraryGlobalClass> classes = get_library_global_classes();
@@ -1616,11 +1456,6 @@ void HaxeProject::sync_library_global_classes() {
 		ScriptServer::remove_global_class(entry.key);
 	}
 
-	// The global class cache persists the list across editor sessions, so an
-	// entry for a library source that is no longer installed has to be dropped
-	// even though this process did not register it. Both the localized and the
-	// raw haxelib directory are checked, so the entry is found in the editor
-	// (`res://haxelib`) and in a test (an absolute path).
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	const String haxelib_dir = get_haxelib_dir();
 	const String localized = settings != nullptr ? settings->localize_path(haxelib_dir) : String();
@@ -1679,14 +1514,9 @@ String HaxeProject::get_global_class_name(const String &p_path, String *r_base_t
 		*r_base_type = native_base.is_empty() ? info.base : native_base;
 	}
 	if (!info.is_global_class) {
-		// Only classes annotated with `@:globalClass` are registered with the
-		// editor (and offered in the "Add Child Node" dialog). The others stay
-		// ordinary scripts.
 		return String();
 	}
 	if (r_icon_path) {
-		// No icon: a global class keeps the icon of its native base type, so
-		// only the class name is registered here.
 		*r_icon_path = String();
 	}
 	return info.name;
@@ -1702,20 +1532,10 @@ Vector<HaxeProject::NativeLibrary> HaxeProject::resolve_native_libraries(const S
 		return libraries;
 	}
 	HaxeElf::Object root;
-	// The linked library names its runtime dependencies. When it has none, or
-	// is not an ELF file at all (the web build is a WebAssembly module), there
-	// is nothing to package.
 	if (HaxeElf::parse(p_library_path, root) != OK || root.needed.is_empty()) {
 		return libraries;
 	}
 
-	/* Every shared object bundled inside the project is indexed once, by the
-	 * soname a linker records for it. hxvlc ships its Android libraries as
-	 * `libvlc-64.so`, `libvlc-v7.so` and so on, but they all declare the soname
-	 * `libvlc.so`; indexing by soname (and requiring the file to be built for
-	 * the exported ABI) resolves the right one without naming any library
-	 * specifically. Outputs and hidden directories (`.godot`, holding the
-	 * build output) are skipped, because they are generated, not bundled. */
 	struct Candidate {
 		String name;
 		String path;
@@ -1730,11 +1550,6 @@ Vector<HaxeProject::NativeLibrary> HaxeProject::resolve_native_libraries(const S
 	if (!project_root.is_empty()) {
 		pending.push_back(project_root);
 	}
-	// The project-local haxelib usually lives inside the project, so scanning
-	// the project root reaches it; only a haxelib outside the project (which
-	// `haxe/haxelib_directory` allows) has to be added explicitly. An empty
-	// `p_dir` makes the check false, so an unset project root still scans the
-	// haxelib itself.
 	if (!haxelib_dir.is_empty() && !path_is_under_directory(haxelib_dir, project_root)) {
 		pending.push_back(haxelib_dir);
 	}
@@ -1771,9 +1586,6 @@ Vector<HaxeProject::NativeLibrary> HaxeProject::resolve_native_libraries(const S
 		dir->list_dir_end();
 	}
 
-	// Walk the dependency graph from the library's own `DT_NEEDED` entries.
-	// A name that resolves is packaged together with its own dependencies; one
-	// that does not is assumed to be provided by the platform.
 	HashSet<String> resolved;
 	HashSet<String> queued;
 	Vector<String> queue = root.needed;
@@ -1899,10 +1711,6 @@ String HaxeProject::serialize_manifest(const Vector<Dependency> &p_dependencies)
 		dependencies[dependency.name] = dependency.version;
 	}
 	Dictionary root;
-	// An empty dependency list is written as an empty object: `haxe.json` then
-	// has no `dependencies` key at all, which is what the module accepts and
-	// what avoids leaving a stale `{}` behind after the last library is
-	// removed.
 	if (!dependencies.is_empty()) {
 		root["dependencies"] = dependencies;
 	}
@@ -1912,11 +1720,6 @@ String HaxeProject::serialize_manifest(const Vector<Dependency> &p_dependencies)
 Error HaxeProject::save_manifest(const Vector<Dependency> &p_dependencies, String &r_error) {
 	String path = get_manifest_path();
 	String text = serialize_manifest(p_dependencies) + "\n";
-	// Rewriting an identical manifest would bump the file's modification time
-	// and make the editor believe `haxe.json` changed on disk (it is a JSON
-	// file, which the script editor opens as text). An install that adds no new
-	// dependency, a repeated refresh or a no-op version switch then showed a
-	// "modified outside Godot" prompt. Only a real change is written.
 	if (FileAccess::exists(path)) {
 		Ref<FileAccess> existing = FileAccess::open(path, FileAccess::READ);
 		if (existing.is_valid() && existing->get_as_utf8_string() == text) {
@@ -1942,10 +1745,6 @@ String HaxeProject::get_space_free_state_dir(const String &p_leaf) {
 		return temp.path_join(OS::get_singleton()->get_godot_dir_name()).path_join(p_leaf);
 	}
 #ifdef WINDOWS_ENABLED
-	// Both per-user directories live below `C:/Users/<name>`, so a user name
-	// containing a space makes them unusable for a class-path alias. ProgramData
-	// is machine-wide and normally `C:/ProgramData`; every user may create
-	// subdirectories there.
 	String program_data = OS::get_singleton()->get_environment("ProgramData").strip_edges();
 	if (!program_data.is_empty() && !program_data.contains(" ") && !program_data.contains("\t")) {
 		return program_data.path_join(OS::get_singleton()->get_godot_dir_name()).path_join(p_leaf);
@@ -1980,7 +1779,6 @@ String HaxeProject::initialize_project() {
 		return vformat("Cannot create source directory %s.", source_dir);
 	}
 
-	// Keep generated output and libraries out of the resource importer.
 	String build_dir = get_build_dir();
 	DirAccess::make_dir_recursive_absolute(build_dir);
 	ensure_editor_ignore(build_dir);
@@ -1992,13 +1790,10 @@ String HaxeProject::initialize_project() {
 	if (!FileAccess::exists(manifest)) {
 		Ref<FileAccess> file = FileAccess::open(manifest, FileAccess::WRITE);
 		if (file.is_valid()) {
-			// No `dependencies` key while nothing is installed, matching what
-			// save_manifest() writes when the last library is removed.
 			file->store_string("{}\n");
 		}
 	}
 
-	// A small starter class so the project builds right after enabling Haxe.
 	String main_path = source_dir.path_join("Main.hx");
 	if (!FileAccess::exists(main_path)) {
 		Ref<FileAccess> file = FileAccess::open(main_path, FileAccess::WRITE);

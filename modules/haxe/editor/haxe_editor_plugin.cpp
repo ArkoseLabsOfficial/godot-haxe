@@ -73,14 +73,6 @@ String normalize_path(const String &p_path) {
 	return path;
 }
 
-/* Feature tags the project's next Run will start with.
- *
- * A Haxe library is compiled ahead of time, so a feature tag has to be a
- * compiler define when the library is built, not only when the game process
- * starts. The editor builds the game library before `EditorRun::run()` sets
- * `GODOT_EDITOR_CUSTOM_FEATURES`, so the tags are read from the Run Instances
- * dialog here (or from its persisted project metadata when the dialog has not
- * been created yet). */
 Vector<String> run_feature_tags() {
 	Vector<String> features;
 	RunInstancesDialog *dialog = RunInstancesDialog::get_singleton();
@@ -114,7 +106,7 @@ Vector<String> run_feature_tags() {
 	return features;
 }
 
-} // namespace
+} //namespace
 
 HaxeEditorPlugin::HaxeEditorPlugin() {
 	set_process(false);
@@ -143,8 +135,6 @@ HaxeEditorPlugin::HaxeEditorPlugin() {
 	libraries_button->connect("pressed", callable_mp(this, &HaxeEditorPlugin::_open_libraries));
 	toolbar->add_child(libraries_button);
 
-	// The panel body is the build log itself. A read only TextEdit is used
-	// rather than a label so the output can be selected and copied.
 	log_text = memnew(TextEdit);
 	log_text->set_editable(false);
 	log_text->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
@@ -157,9 +147,6 @@ HaxeEditorPlugin::HaxeEditorPlugin() {
 	status_label->set_text(TTR("Haxe is ready."));
 	panel->add_child(status_label);
 
-	// Hidden until a build or a library operation is running, so the panel
-	// stays compact. A compile reports no percentage, so it is indeterminate;
-	// haxelib downloads do report one.
 	progress = memnew(ProgressBar);
 	progress->set_visible(false);
 	progress->set_indeterminate(true);
@@ -176,12 +163,6 @@ HaxeEditorPlugin::HaxeEditorPlugin() {
 }
 
 HaxeEditorPlugin::~HaxeEditorPlugin() {
-	// The controls were detached from their containers in
-	// NOTIFICATION_EXIT_TREE, which leaves them without a parent: an orphaned
-	// Control is never freed by the scene tree, so the plugin has to delete
-	// them. Otherwise the panel, its widgets, and the editor theme resources
-	// they reference stay alive and Godot reports hundreds of leaked objects
-	// on shutdown (which the sanitizer and Mono CI jobs treat as a failure).
 	if (panel != nullptr) {
 		memdelete(panel);
 		panel = nullptr;
@@ -204,8 +185,6 @@ void HaxeEditorPlugin::_notification(int p_what) {
 			add_tool_menu_item(TTR("Haxe: Libraries..."), callable_mp(this, &HaxeEditorPlugin::_open_libraries));
 			add_control_to_bottom_panel(panel, TTR("Haxe"));
 
-			// The library manager is a Project Settings tab, placed right
-			// before the "GDExtension" tab.
 			ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
 			if (project_settings != nullptr) {
 				libraries_panel->set_name(TTRC("Haxelib"));
@@ -227,9 +206,6 @@ void HaxeEditorPlugin::_notification(int p_what) {
 
 			_update_status();
 
-			// Library classes that declare `@:globalClass` (hxvlc's `Video`,
-			// for example) are registered so they appear in "Create Node" like
-			// a project class, without a `.gdignore`d source being scanned.
 			HaxeProject::sync_library_global_classes();
 		} break;
 
@@ -242,8 +218,6 @@ void HaxeEditorPlugin::_notification(int p_what) {
 		} break;
 	}
 }
-
-/* --------------------------------------------------------------- building -- */
 
 bool HaxeEditorPlugin::_apply_build_result(const HaxeBuild::Result &p_result, String &r_error) {
 	for (const ScriptLanguage::ScriptError &error : p_result.errors) {
@@ -268,9 +242,6 @@ bool HaxeEditorPlugin::_apply_build_result(const HaxeBuild::Result &p_result, St
 		} else {
 			status_label->set_text(vformat(TTR("Haxe build finished: %s"), p_result.library_path));
 		}
-		// A build may have followed a library install or version switch, so
-		// the registered library classes are brought in line with the sources
-		// that were just compiled.
 		HaxeProject::sync_library_global_classes();
 	} else {
 		r_error = p_result.message;
@@ -296,8 +267,6 @@ void HaxeEditorPlugin::_build(bool p_force) {
 		return;
 	}
 	if (language->has_build_session()) {
-		// A build is already running (or its result has not been shown yet).
-		// Starting a second compiler would write the same output file.
 		return;
 	}
 
@@ -319,14 +288,10 @@ void HaxeEditorPlugin::_build(bool p_force) {
 }
 
 bool HaxeEditorPlugin::build() {
-	// Runs before the project starts. Building here means a compile error is
-	// reported instead of the game silently running the previous library.
 	if (!HaxeProject::build_on_run()) {
 		return true;
 	}
 	if (run_build_active) {
-		// Reached from an event pumped while the Run build was running: the
-		// build that started first owns the library.
 		return false;
 	}
 
@@ -349,10 +314,6 @@ bool HaxeEditorPlugin::build() {
 	status_label->set_text(TTR("Building the Haxe project before running..."));
 	_update_build_log();
 
-	// Compile through the same background session the toolbar uses, and drive
-	// it here because `build()` has to be finished before the game starts.
-	// A session the panel already started is drained first: it may be for the
-	// editor library, and running the game needs the game library.
 	run_build_active = true;
 	while (language->is_building()) {
 		language->poll_build();
@@ -361,12 +322,6 @@ bool HaxeEditorPlugin::build() {
 	if (language->has_build_session()) {
 		(void)language->take_build_result();
 	}
-	// Feature tags are compile time switches for the game library: a tag such
-	// as `MOBILE_BUTTONS` has to be a compiler define while the library is
-	// built, exactly as it is for an export. The tags a Run uses are known
-	// before `EditorRun::run()` sets `GODOT_EDITOR_CUSTOM_FEATURES`, so they
-	// are passed to this build explicitly. `prepare()` consumes them
-	// synchronously, so they are cleared as soon as the build starts.
 	HaxeBuild::set_runtime_features(run_feature_tags());
 	if (!language->start_build(false, false, false)) {
 		HaxeBuild::set_runtime_features(Vector<String>());
@@ -377,10 +332,6 @@ bool HaxeEditorPlugin::build() {
 	}
 	HaxeBuild::set_runtime_features(Vector<String>());
 
-	// The editor blocks on this call, so the main loop is pumped while the
-	// compiler runs. That is what Godot's own export code does while it waits
-	// on an external build tool, and it is the difference between the Haxe
-	// panel filling with compiler output and the window looking frozen.
 	bool pump = DisplayServer::get_singleton()->can_any_window_draw();
 	while (language->is_building()) {
 		language->poll_build();
@@ -392,8 +343,6 @@ bool HaxeEditorPlugin::build() {
 			DisplayServer::get_singleton()->process_events();
 			Main::force_redraw();
 			if (Main::iteration()) {
-				// The editor is quitting: stop drawing, but still wait for
-				// the compiler so the result is reported.
 				pump = false;
 			}
 		} else {
@@ -414,9 +363,6 @@ bool HaxeEditorPlugin::build() {
 
 bool HaxeEditorPlugin::build_solutions() {
 	if (!Main::is_cmdline_tool()) {
-		// A Run: `build()` compiles the game library, which is the one the
-		// game loads. Compiling the editor library as well would run two
-		// compilers over the same sources before the game could start.
 		return true;
 	}
 	String error;
@@ -433,8 +379,6 @@ bool HaxeEditorPlugin::build_solutions() {
 	return true;
 }
 
-/* ------------------------------------------------------------- libraries -- */
-
 void HaxeEditorPlugin::_open_libraries() {
 	ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
 	if (project_settings == nullptr) {
@@ -448,13 +392,8 @@ void HaxeEditorPlugin::_open_libraries() {
 	}
 }
 
-/* ------------------------------------------------------------ diagnostics -- */
-
 Vector<HaxeEditorPlugin::Message> HaxeEditorPlugin::collect_diagnostics() const {
 	Vector<Message> result;
-	// Parse every project source in the engine. This is the same pass that
-	// powers class discovery, completion and lookup, so it stays in sync with
-	// the editor without an external process.
 	for (const String &path : HaxeProject::scan_sources()) {
 		HaxeClassInfo info;
 		if (HaxeProject::get_class_info(path, info) && info.valid) {
@@ -491,7 +430,6 @@ void HaxeEditorPlugin::_report_to_output(const Message &p_message) {
 
 void HaxeEditorPlugin::_refresh_messages() {
 	Vector<Message> updated;
-	// Errors from the compiler come first: they always block running the game.
 	for (const Message &message : collect_build_messages()) {
 		updated.push_back(message);
 	}
@@ -499,8 +437,6 @@ void HaxeEditorPlugin::_refresh_messages() {
 		updated.push_back(message);
 	}
 
-	// Only report diagnostics that were not part of the previous pass, so the
-	// 0.4 second poll does not repeat the same error in the Output panel.
 	HashSet<String> previous;
 	for (const Message &message : messages) {
 		previous.insert(vformat("%s|%d|%d|%s", message.path, message.line, message.column, message.text));
@@ -516,7 +452,6 @@ void HaxeEditorPlugin::_refresh_messages() {
 
 void HaxeEditorPlugin::_update_build_log() {
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
-	// While the compiler runs, show what it has written so far.
 	String text = language == nullptr ? String() : (language->is_building() ? language->get_build_output() : language->get_last_build_log());
 	if (text.strip_edges().is_empty()) {
 		text = TTR("No build output yet.");
@@ -528,13 +463,10 @@ void HaxeEditorPlugin::_update_build_log() {
 	log_initialized = true;
 	log_hash = hash;
 	log_text->set_text(text);
-	// Keep the newest output visible.
 	int last_line = MAX(0, log_text->get_line_count() - 1);
 	log_text->set_caret_line(last_line);
 	log_text->set_caret_column(log_text->get_line(last_line).length());
 }
-
-/* ------------------------------------------------------------------- poll -- */
 
 void HaxeEditorPlugin::_update_status() {
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
@@ -551,8 +483,6 @@ void HaxeEditorPlugin::_update_status() {
 
 void HaxeEditorPlugin::_poll() {
 	if (run_build_active) {
-		// The Run build drives its own session and pumps the main loop; the
-		// timer must not consume the session out from under it.
 		return;
 	}
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
@@ -560,8 +490,6 @@ void HaxeEditorPlugin::_poll() {
 		if (language->is_building()) {
 			language->poll_build();
 			if (language->is_building()) {
-				// Still compiling: refresh the log so the output grows live,
-				// and leave the other panels alone.
 				_update_build_log();
 				return;
 			}
@@ -602,8 +530,6 @@ void HaxeEditorPlugin::_poll() {
 		}
 	}
 
-	// Re-runs the in-engine parse pass; unchanged diagnostics are ignored by
-	// the signature check in _refresh_messages().
 	_refresh_messages();
 	_update_build_log();
 	_update_status();

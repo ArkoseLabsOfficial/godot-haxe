@@ -106,10 +106,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 		color_region_cache[p_line] = in_region;
 	}
 
-	// `import`, `using` and `package` lines carry a dotted type path. The
-	// generic scanner below treats each dot as member access and resets the
-	// type colour after it, which leaves the path mostly uncoloured, so those
-	// lines get a dedicated pass.
 	if (in_region == -1 && line_length > 0) {
 		String stripped = str.strip_edges();
 		int word_end = 0;
@@ -122,8 +118,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			return _highlight_import_line(str);
 		}
 
-		// Conditional compilation: `#if`, `#elseif`, `#else`, `#end`, ... The
-		// whole line is grayed out, exactly like a comment line.
 		int directive_start = 0;
 		while (directive_start < line_length && is_whitespace(str[directive_start])) {
 			directive_start++;
@@ -142,7 +136,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 		bool is_a_digit = is_digit(str[j]);
 		bool is_binary_op = false;
 
-		/* Color regions: comments and string literals, which can span lines. */
 		if (is_a_symbol || in_region != -1) {
 			int from = j;
 
@@ -157,7 +150,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			}
 
 			if (from != line_length) {
-				// Check whether a region starts here.
 				if (in_region == -1) {
 					for (int c = 0; c < color_regions.size(); c++) {
 						int chars_left = line_length - from;
@@ -182,16 +174,11 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 						in_region = c;
 						from += start_key_length;
 
-						// Check if the region covers the rest of the line.
 						if (end_key_length == 0 || color_regions[c].line_only || from + end_key_length > line_length) {
-							// Line comments run to the end of the line, but the
-							// text is still scanned for comment markers below.
 							if (color_regions[in_region].is_line_comment) {
 								break;
 							}
 							if (from + end_key_length > line_length) {
-								// Keep scanning when there is an escape or an
-								// interpolation sequence to highlight.
 								if (str.find_char('\\', from) >= 0 || (color_regions[in_region].is_string && str.find_char('$', from) >= 0)) {
 									break;
 								}
@@ -213,7 +200,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 					}
 				}
 
-				// Already inside a region: find its end.
 				if (in_region != -1) {
 					Color region_color = color_regions[in_region].color;
 					prev_color = region_color;
@@ -231,8 +217,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 						int placeholder_end = from;
 						for (; from < line_length; from++) {
 							if (line_length - from < end_key_length) {
-								// Don't break while there is an escape or an
-								// interpolation sequence left to highlight.
 								if (str.find_char('\\', from) == -1 && (!is_string || str.find_char('$', from) == -1)) {
 									break;
 								}
@@ -332,12 +316,10 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 					prev_is_binary_op = false;
 					continue;
 				}
-				color_map.sort(); // Escape sequences must not override placeholders.
+				color_map.sort();
 			}
 		}
 
-		// Determine whether `.`, `+`, `-` or `~` is an operator or part of a
-		// member access or number literal.
 		if (j > 0 && (str[j] == '.' || str[j] == '+' || str[j] == '-' || str[j] == '~')) {
 			int to = j - 1;
 			while (to > 0 && is_whitespace(str[to])) {
@@ -359,7 +341,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			in_keyword = false;
 		}
 
-		// Allow A-F in hex literals.
 		if (is_hex_notation && (is_hex_digit(str[j]) || is_a_digit)) {
 			is_a_digit = true;
 		} else if (str[j] != '_') {
@@ -370,7 +351,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			in_number = true;
 		}
 
-		// Special cases for numbers.
 		if (in_number && !is_a_digit) {
 			if ((str[j] == 'x' || str[j] == 'X') && str[j - 1] == '0') {
 				is_hex_notation = true;
@@ -416,7 +396,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 				is_type_word = true;
 			} else if (reserved_keywords.has(word)) {
 				col = reserved_keywords[word];
-				// A reserved word closes a pending type (`for (x in list)`).
 				expect_type = false;
 			} else if (member_keywords.has(word)) {
 				col = member_keywords[word];
@@ -426,8 +405,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			if (col != Color()) {
 				for (int k = j - 1; k >= 0; k--) {
 					if (str[k] == '.') {
-						// Keywords and types are not reachable through member
-						// access, but don't reset the color of e.g. `5.0`.
 						col = (prev_type == NUMBER) ? col : Color();
 						break;
 					} else if (str[k] > 32) {
@@ -545,15 +522,11 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 			}
 		}
 
-		// Metadata, e.g. `@:tool` or `@:export`.
 		if (!in_annotation && in_region == -1 && str[j] == '@' && j + 1 < line_length && str[j + 1] == ':') {
 			in_annotation = true;
 		} else if (in_region != -1 || (is_a_symbol && !(in_annotation && str[j] == ':'))) {
 			in_annotation = false;
 		}
-
-		// Conditional compilation, e.g. `#if target` or `#end`, is handled in
-		// the dedicated line pass above.
 
 		if (in_annotation) {
 			next_type = ANNOTATION;
@@ -587,7 +560,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 				prev_type = current_type;
 				current_type = next_type;
 
-				// Regions are not remembered.
 				if (prev_type == REGION) {
 					prev_text = "";
 					prev_column = j;
@@ -595,7 +567,6 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 					String text = str.substr(prev_column, j - prev_column).strip_edges();
 					prev_column = j;
 
-					// Ignore if just whitespace.
 					if (!text.is_empty()) {
 						prev_text = text;
 					}
@@ -616,20 +587,11 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 	return color_map;
 }
 
-/* Colors one `import` / `using` / `package` line.
- *
- * The line is a keyword followed by a dotted type path, optionally ending in a
- * `//` comment. Every path segment is colored as a type reference (engine and
- * project types get their own color, everything else the base type color),
- * the dots as symbols, and the keyword as a reserved word. */
 Dictionary HaxeSyntaxHighlighter::_highlight_import_line(const String &p_line) {
 	Dictionary color_map;
 	const int length = p_line.length();
 	Color last_color = font_color;
 
-	// The colour map stores one entry at the first column of every run of the
-	// same colour; the value must be a fresh Dictionary because Dictionary is
-	// reference counted and would otherwise be shared between entries.
 	auto emit = [&color_map, &last_color](int p_column, const Color &p_color) {
 		if (p_color == last_color) {
 			return;
@@ -642,12 +604,10 @@ Dictionary HaxeSyntaxHighlighter::_highlight_import_line(const String &p_line) {
 
 	int i = 0;
 
-	// Leading whitespace is left at the default colour.
 	while (i < length && is_whitespace(p_line[i])) {
 		i++;
 	}
 
-	// Leading keyword.
 	int keyword_end = i;
 	while (keyword_end < length && is_ascii_identifier_char(p_line[keyword_end])) {
 		keyword_end++;
@@ -665,8 +625,6 @@ Dictionary HaxeSyntaxHighlighter::_highlight_import_line(const String &p_line) {
 			break;
 		}
 		if (is_symbol(c)) {
-			// Whitespace between path segments keeps the colour of the
-			// preceding segment.
 			if (!is_whitespace(c)) {
 				emit(i, symbol_color);
 			}
@@ -687,8 +645,6 @@ Dictionary HaxeSyntaxHighlighter::_highlight_import_line(const String &p_line) {
 	return color_map;
 }
 
-/* Colors one conditional compilation line (`#if DEBUG`, `#end`, ...) from its
- * `#` to the end of the line, using the comment colour. */
 Dictionary HaxeSyntaxHighlighter::_highlight_directive_line(int p_start) {
 	Dictionary color_map;
 	Dictionary info;
@@ -725,7 +681,6 @@ void HaxeSyntaxHighlighter::_update_cache() {
 	annotation_color = EDITOR_GET("text_editor/theme/highlighting/gdscript/annotation_color");
 	type_color = EDITOR_GET("text_editor/theme/highlighting/base_type_color");
 
-	/* Engine types. */
 	const Color engine_type_color = EDITOR_GET("text_editor/theme/highlighting/engine_type_color");
 	LocalVector<StringName> types;
 	ClassDB::get_class_list(types);
@@ -735,14 +690,12 @@ void HaxeSyntaxHighlighter::_update_cache() {
 		}
 	}
 
-	/* Global enums. */
 	List<StringName> global_enums;
 	CoreConstants::get_global_enums(&global_enums);
 	for (const StringName &enum_name : global_enums) {
 		class_names[enum_name] = engine_type_color;
 	}
 
-	/* Project types, taken from the same source the language uses. */
 	const Color user_type_color = EDITOR_GET("text_editor/theme/highlighting/user_type_color");
 	for (const HaxeClassInfo &info : HaxeProject::get_all_classes()) {
 		if (info.is_abstract || info.name.is_empty()) {
@@ -751,7 +704,6 @@ void HaxeSyntaxHighlighter::_update_cache() {
 		class_names[StringName(info.name)] = user_type_color;
 	}
 
-	/* Haxe base types and commonly used standard library types. */
 	const Color base_type_color = EDITOR_GET("text_editor/theme/highlighting/base_type_color");
 	for (const char *type_name : { "Int", "Float", "Bool", "String", "Void", "Dynamic", "Any", "UInt", "Null",
 				 "Array", "Map", "Iterator", "Class", "Enum", "EnumValue", "StringBuf", "StringTools",
@@ -759,7 +711,6 @@ void HaxeSyntaxHighlighter::_update_cache() {
 		class_names[StringName(type_name)] = base_type_color;
 	}
 
-	/* Reserved words. */
 	const Color keyword_color = EDITOR_GET("text_editor/theme/highlighting/keyword_color");
 	const Color control_flow_keyword_color = EDITOR_GET("text_editor/theme/highlighting/control_flow_keyword_color");
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
@@ -773,8 +724,6 @@ void HaxeSyntaxHighlighter::_update_cache() {
 		}
 	}
 
-	/* Comments. The longer delimiters are registered first so they win over
-	 * their own prefixes. */
 	comment_color = EDITOR_GET("text_editor/theme/highlighting/comment_color");
 	const Color doc_comment_color = EDITOR_GET("text_editor/theme/highlighting/doc_comment_color");
 	add_color_region(ColorRegion::TYPE_DOC_COMMENT, "///", "", doc_comment_color, true);
@@ -782,11 +731,9 @@ void HaxeSyntaxHighlighter::_update_cache() {
 	add_color_region(ColorRegion::TYPE_COMMENT, "//", "", comment_color, true);
 	add_color_region(ColorRegion::TYPE_COMMENT, "/*", "*/", comment_color);
 
-	/* Strings. */
 	add_color_region(ColorRegion::TYPE_STRING, "\"", "\"", string_color);
 	add_color_region(ColorRegion::TYPE_STRING, "'", "'", string_color);
 
-	/* Members of the engine class the edited script extends. */
 	Ref<Script> scr = _get_edited_resource();
 	if (scr.is_valid()) {
 		StringName instance_base = scr->get_instance_base_type();

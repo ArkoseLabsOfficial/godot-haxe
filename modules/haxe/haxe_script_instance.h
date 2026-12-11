@@ -35,13 +35,6 @@
 
 #include "core/object/script_instance.h"
 
-/* Bridges one engine Object to one Haxe class instance.
- *
- * All property and method traffic is routed through the ABI to the compiled
- * Haxe library, so the Haxe object is the single source of truth for script
- * state. Nothing is cached on the engine side except metadata derived from
- * the script source.
- */
 class HaxeScriptInstance : public ScriptInstance {
 public:
 	bool initialize(HaxeLibrary *p_library, HaxeScript *p_script, Object *p_owner);
@@ -76,9 +69,6 @@ public:
 
 private:
 	HaxeLibrary *library = nullptr;
-	// Holding a reference keeps the script alive: the engine only keeps the
-	// attached script alive through the instance, exactly like GDScript's
-	// `Ref<GDScript> script`.
 	Ref<HaxeScript> script;
 	Object *owner = nullptr;
 	int64_t object_id = 0;

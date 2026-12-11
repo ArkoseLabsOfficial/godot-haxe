@@ -44,20 +44,6 @@ class ProgressBar;
 class Timer;
 class Tree;
 
-/* Per-project Haxe library manager, embedded as the "Haxelib" Project Settings
- * tab.
- *
- * Install (from haxelib, from a Git repository) and version changes, update
- * and remove all run the real haxelib executable with HAXELIB_PATH pointing at
- * the project repository, so the machine wide installation is never modified.
- * The dependency list itself lives in `haxe.json`, the file the build pipeline
- * resolves, and libraries that were copied into the project `haxelib/`
- * directory by hand are listed as well.
- *
- * The commands are driven from a timer instead of waiting for haxelib: a
- * download can take minutes, and the editor must stay responsive while it
- * runs. The progress bar follows the percentage haxelib prints.
- */
 class HaxeLibrariesPanel : public Control {
 	GDCLASS(HaxeLibrariesPanel, Control)
 
@@ -89,8 +75,6 @@ class HaxeLibrariesPanel : public Control {
 	ProgressBar *progress = nullptr;
 	Timer *poll_timer = nullptr;
 
-	/* The library source last opened in the script editor, so a version switch
-	 * can reopen the same file from the newly selected version. */
 	String opened_source_library;
 	String opened_source_relative;
 
@@ -101,9 +85,6 @@ class HaxeLibrariesPanel : public Control {
 	String operation_name;
 	String operation_version;
 
-	/* Versions released for the selected library, read in the background with
-	 * `haxelib info` so the editor never blocks on the network. They are merged
-	 * with the versions unpacked in the repository to fill the version list. */
 	HaxeProcess *info_process = nullptr;
 	String info_query_name;
 	Vector<String> info_versions;
@@ -120,19 +101,11 @@ class HaxeLibrariesPanel : public Control {
 	void _on_selection_changed();
 	int _selected_index() const;
 	void _set_status(const String &p_text);
-	/* Fills the version list of the selected library from the versions on disk
-	 * and the ones `haxelib info` reported. */
 	void _populate_versions();
-	/* Refreshes the script editor's recorded file times after this panel
-	 * rewrote `haxe.json`, so an open tab does not look modified on disk. */
 	void _refresh_open_text_times();
-	/* Starts reading the released versions of `p_name` in the background. */
 	void _start_info_query(const String &p_name);
-	/* Reads the running `haxelib info` output and finishes the query. */
 	void _poll_info();
-	/* Starts `p_operation` for one library without waiting for haxelib. */
 	void _start_operation(Operation p_operation, const String &p_name, const String &p_version, const String &p_url = String(), const String &p_branch = String());
-	/* Reads the running haxelib output and finishes the operation. */
 	void _poll_operation();
 	void _finish_operation();
 	void _set_busy(bool p_busy);
@@ -145,6 +118,5 @@ public:
 	HaxeLibrariesPanel();
 	~HaxeLibrariesPanel();
 
-	/* Reloads the library list from disk. */
 	void refresh();
 };

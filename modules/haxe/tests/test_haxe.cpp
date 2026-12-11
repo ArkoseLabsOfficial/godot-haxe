@@ -56,7 +56,6 @@ String write_source(const String &p_dir, const String &p_name, const String &p_c
 	DirAccess::make_dir_recursive_absolute(p_dir);
 	String path = p_dir.path_join(p_name);
 	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
-	// `Ref<T>` deletes comparison against `nullptr`, unlike `ERR_FAIL_NULL_V`.
 	ERR_FAIL_COND_V_MSG(file.is_null(), String(), "Cannot open the scratch file for writing.");
 	file->store_string(p_contents);
 	return path;
@@ -65,13 +64,7 @@ String write_source(const String &p_dir, const String &p_name, const String &p_c
 void remove_scratch_dir(const String &p_dir) {
 	Ref<DirAccess> dir = DirAccess::open(p_dir);
 	if (dir.is_valid()) {
-		// The module writes hidden files into the directories it manages
-		// (`.gdignore`, haxelib's `.current`), and they have to be removed as
-		// well or the directory cannot be deleted.
 		dir->set_include_hidden(true);
-		// Collect the entries before deleting any: removing an entry while the
-		// live listing is being iterated skips the one that takes its slot.
-		// The tests create packages below the scratch directory.
 		Vector<String> directories = dir->get_directories();
 		Vector<String> files = dir->get_files();
 		for (const String &name : directories) {
@@ -82,7 +75,6 @@ void remove_scratch_dir(const String &p_dir) {
 		}
 	}
 	DirAccess::remove_absolute(p_dir);
-	// Drop the cached parse results and the name index along with the files.
 	HaxeProject::invalidate();
 }
 
@@ -151,4 +143,4 @@ HashSet<String> completion_names(const String &p_code, const String &p_path) {
 	return names;
 }
 
-} // namespace TestHaxe
+} //namespace TestHaxe

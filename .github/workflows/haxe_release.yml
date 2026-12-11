@@ -1,0 +1,63 @@
+name: 🦊 Haxe Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "haxe-latest"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  builds:
+    name: Build the desktop, web and Android templates
+    uses: ./.github/workflows/haxe_builds.yml
+
+  apple:
+    name: Build the macOS and iOS templates
+    uses: ./.github/workflows/haxe_apple_builds.yml
+
+  publish:
+    runs-on: ubuntu-24.04
+    name: 📦 Publish the Haxe templates
+    needs: [builds, apple]
+    steps:
+      - name: Download the desktop, web and Android templates
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-export-templates
+          path: dist
+
+      - name: Download the iOS template
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-ios-template
+          path: dist
+
+      - name: Download the macOS template
+        uses: ./.github/actions/download-artifact
+        with:
+          name: haxe-macos-template
+          path: dist
+
+      - name: List the release files
+        run: ls -lR dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --generate-notes --title "Haxe templates $tag"
+          fi

@@ -3,23 +3,6 @@ on:
   workflow_call:
   workflow_dispatch:
 
-# This workflow is deliberately separate from `haxe_builds.yml`. The Apple
-# runners are the slowest and the most exposed to toolchain churn (Xcode and SDK
-# updates), so a problem there must not be able to fail the Linux, Windows,
-# Android or web Haxe jobs, and vice versa. It has its own trigger and its own
-# conclusions.
-#
-# The two platforms are not symmetric:
-#
-# * macOS is the host on this runner, so `haxe_builds.yml`'s model of
-#   "the game library is compiled by the editor with the host toolchain" holds:
-#   an editor built here exports a real Haxe game and runs it.
-# * iOS is not a host. The module compiles the game library with hxcpp at export
-#   time and the game `dlopen`s it, which iOS forbids for code loaded outside
-#   the app bundle, so the module refuses to export a Haxe project for iOS.
-#   What this workflow can verify is the other half of "games get Haxe support":
-#   the iOS template built from this tree carries the Haxe module, so the
-#   language is present in the engine a game links against.
 env:
   HAXE_VERSION: 4.3.7
   TEMPLATES_VERSION: 4.7.2.stable
@@ -161,6 +144,12 @@ jobs:
             exit 1
           fi
 
+      - name: Upload the macOS template
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: haxe-macos-template
+          path: bin/godot_macos.zip
+
       - name: Create a minimal project
         run: |
           mkdir -p /tmp/haxe-macos-e2e/source
@@ -222,9 +211,6 @@ jobs:
           application/bundle_identifier="com.example.haxee2e"
           codesign/codesign=1
           EOF
-          # The module's export plugin refuses a macOS preset without a custom
-          # template, because the stock template has no Haxe module. The package
-          # just built above carries it.
           cat >> /tmp/haxe-macos-e2e/export_presets.cfg <<EOF
           custom_template/release="${PWD}/bin/godot_macos.zip"
           EOF
@@ -273,6 +259,10 @@ jobs:
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
+      - name: Compilation (simulator library)
+        run: |
+          scons platform=ios target=template_release arch=arm64 simulator=yes module_text_server_fb_enabled=yes
+
       - name: Compilation (template_release)
         uses: ./.github/actions/godot-build
         with:
@@ -300,7 +290,11 @@ jobs:
             echo "::error::the iOS template does not contain the Haxe module"
             exit 1
           fi
-          echo "The iOS template contains the Haxe module."
+          sim_lib=$(find /tmp/ios-template -path '*release.xcframework/ios-arm64_x86_64-simulator/libgodot.a' | head -n 1)
+          test -n "$sim_lib"
+          lipo -info "$sim_lib"
+          lipo -info "$sim_lib" | grep -q arm64
+          echo "The iOS template contains the Haxe module and an arm64 simulator library."
 
       - name: Upload the iOS template
         uses: ./.github/actions/upload-artifact
@@ -377,10 +371,17 @@ jobs:
           application/version="1.0"
           application/export_project_only=true
           application/delete_old_export_files_unconditionally=true
+          haxe/ios_simulator=true
           EOF
           cat >> .github/haxe-example/export_presets.cfg <<EOF
           custom_template/release="${PWD}/ios-template/godot_ios.zip"
           EOF
+          cat >> .github/haxe-example/project.godot <<'EOF'
+
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          EOF
+          tail -5 .github/haxe-example/project.godot
 
       - name: Export the example (project files only)
         run: |
@@ -404,3 +405,23 @@ jobs:
           grep -q -- '-force_load' "$pbx"
           grep -q "$(basename "$archive")" "$pbx"
           echo "The example compiled and linked for iOS."
+
+      - name: Build the simulator app
+        run: |
+          xcodebuild -project /tmp/ios-example/Game.xcodeproj -scheme Game \
+            -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath /tmp/ios-example/build build \
+            CODE_SIGNING_ALLOWED=NO
+          app=$(find /tmp/ios-example/build/Build/Products -maxdepth 2 -name 'Game.app' -print -quit)
+          echo "App: $app"
+          test -n "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" /tmp/ios-example/Game-simulator.zip
+          ls -l /tmp/ios-example/Game-simulator.zip
+
+      - name: Upload the simulator app
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: haxe-ios-simulator
+          path: /tmp/ios-example/Game-simulator.zip

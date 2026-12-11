@@ -45,11 +45,6 @@
 
 namespace {
 
-/* Where support files embedded in the engine are extracted. In the editor they
- * live inside the project's `haxe/build_directory`, next to every other file
- * the module generates, so nothing is written to the user's data directory.
- * An exported game has no writable project directory, so it keeps using the
- * data path there. */
 String support_root() {
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
@@ -60,15 +55,9 @@ String support_root() {
 	}
 #endif
 	String data = OS::get_singleton()->get_data_path();
-	// The engine directory is lowercase on Linux but `Godot` on macOS and
-	// Windows, and the OS reports it (and rejects a differently cased path
-	// with a "case mismatch" warning), so it is asked for instead of assumed.
 	return data.is_empty() ? String() : data.path_join(OS::get_singleton()->get_godot_dir_name()).path_join("haxe_support");
 }
 
-/* FNV-1a over the file list, used to version the extraction directory. A new
- * engine build with different support files extracts into a fresh directory
- * instead of reusing stale ones. */
 uint64_t support_manifest_hash() {
 	uint64_t hash = 1469598103934665603ULL;
 	for (int i = 0; i < _haxe_support_file_count; i++) {
@@ -83,7 +72,7 @@ uint64_t support_manifest_hash() {
 	return hash;
 }
 
-} // namespace
+} //namespace
 
 bool HaxeSupport::is_available() {
 	return _haxe_support_file_count > 0;
@@ -101,8 +90,6 @@ String HaxeSupport::get_dir() {
 		return cached;
 	}
 
-	// The support files are extracted into a directory versioned by the
-	// manifest hash, so a new engine build never reuses stale files.
 	String root = support_root();
 	if (root.is_empty()) {
 		return cached;

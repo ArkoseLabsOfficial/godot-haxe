@@ -16,15 +16,9 @@ if env.editor_build:
     env_haxe.add_source_files(env.modules_sources, "./editor/*.cpp")
 
 if env["tests"]:
-    # The tests compile into the module's library and run through the engine's
-    # `--test` entry point, including in a `tests=yes` template.
     env_haxe.add_source_files(env.modules_sources, "./tests/*.cpp")
 
 
-# Pack the support files (generated bindings, Haxe runtime classes and the
-# native glue compiled into every project library) into the engine binary, so
-# that using Haxe requires nothing beyond the executable itself. Only the
-# developer tooling in `dist/tools` is left out.
 dist_dir = env.Dir("#modules/haxe/dist").abspath
 if os.path.isdir(dist_dir):
     support_sources = []

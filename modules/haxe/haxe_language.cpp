@@ -49,9 +49,6 @@ struct BuiltInTemplate {
 	const char *description;
 };
 
-// Templates are intentionally small: the interesting part is that the class
-// extends the requested engine type and imports it from the generated
-// bindings, which is what makes the script immediately valid.
 const BuiltInTemplate BUILT_IN_TEMPLATES[] = {
 	{ "Object", "Empty Haxe script extending Object." },
 	{ "RefCounted", "Haxe script extending RefCounted." },
@@ -70,7 +67,7 @@ String indent_for_line(int p_indent) {
 	return result;
 }
 
-} // namespace
+} //namespace
 
 HaxeLanguage::HaxeLanguage() {
 	singleton = this;
@@ -173,9 +170,6 @@ Ref<Script> HaxeLanguage::make_template(const String &p_template, const String &
 		class_name = "NewScript";
 	}
 
-	// The import line depends on what the base is: an engine class lives in
-	// `godot`, while a project class (or a script path chosen from the "New
-	// script" dialog for a custom node type) has its own package.
 	String base = p_base_class_name;
 	String base_reference = base;
 	String import_line;
@@ -185,8 +179,6 @@ Ref<Script> HaxeLanguage::make_template(const String &p_template, const String &
 		base_reference = base_info.name.is_empty() ? lookup : base_info.name;
 		import_line = base_info.fq_name.is_empty() ? String() : "import " + base_info.fq_name + ";";
 	} else if (base.is_quoted()) {
-		// A script path that is not a known project class: use its file name
-		// as the type so the generated code still names a type.
 		base_reference = lookup.get_file().get_basename().to_pascal_case();
 	} else {
 		import_line = "import godot." + base + ";";
@@ -197,13 +189,9 @@ Ref<Script> HaxeLanguage::make_template(const String &p_template, const String &
 							   .replace("_CLASS_", class_name)
 							   .replace("_TS_", "\t");
 	if (import_line.is_empty()) {
-		// No import to add: keep the package line next to the class instead of
-		// leaving the placeholder's blank lines behind.
 		processed = processed.replace("\n\n\n\n", "\n\n");
 	}
 	script->set_source_code(processed);
-	// The package is not known until the dialog picks a path; `set_path()`
-	// replaces the placeholder package with the one the path implies.
 	script->set_template_package_pending(true);
 	return script;
 }
@@ -223,9 +211,6 @@ Vector<ScriptLanguage::ScriptTemplate> HaxeLanguage::get_built_in_templates(cons
 				"package;\n\n"
 				"_IMPORT_\n\n"
 				"class _CLASS_ extends _BASE_ {\n";
-		// Only Node derived classes receive `_ready` and `_process`. Object,
-		// RefCounted and Resource have no such callbacks, so their template
-		// keeps an empty class body.
 		if (String(entry.inherit) != "Object" && String(entry.inherit) != "RefCounted" &&
 				String(entry.inherit) != "Resource") {
 			content +=
@@ -262,18 +247,6 @@ bool HaxeLanguage::validate(const String &p_script, const String &p_path, List<S
 		return false;
 	}
 
-	// A `.hx` file is a Haxe *module*, not necessarily a script class. It may
-	// declare only helper classes, enums, typedefs or abstracts, and a class may
-	// extend a type that only the Haxe compiler knows (a library type, a type
-	// from another module, a macro type). The engine therefore accepts any file
-	// that parses and leaves inheritance to the compiler: a class that does not
-	// end up extending a Godot class simply cannot be attached to an object
-	// (`HaxeScript::can_instantiate()` reports that when it is attempted),
-	// which is not a source error.
-	//
-	// A built-in (embedded) script is a different matter: its source lives
-	// inside a scene or resource, and the Haxe compiler only reads files, so
-	// there is nothing it could compile.
 	if (p_path.contains("::")) {
 		if (r_errors != nullptr) {
 			ScriptError script_error;
@@ -289,9 +262,6 @@ bool HaxeLanguage::validate(const String &p_script, const String &p_path, List<S
 	if (r_functions != nullptr) {
 		for (const HaxeFunctionInfo &function : info.functions) {
 			if (!function.is_signal) {
-				// The editor's function list is the "name:line" form GDScript
-				// uses; the connection gutter and the quick-open list rely on
-				// the line number, which must be one based and never zero.
 				r_functions->push_back(vformat("%s:%d", function.name, MAX(function.line, 1)));
 			}
 		}
@@ -300,16 +270,10 @@ bool HaxeLanguage::validate(const String &p_script, const String &p_path, List<S
 }
 
 bool HaxeLanguage::supports_builtin_mode() const {
-	// The Haxe compiler reads `.hx` files from disk: an embedded (built-in)
-	// script only exists inside a scene or resource, so it could never be
-	// compiled and would fail at build time. The script creation dialog hides
-	// the "Built-in Script" option for this language.
 	return false;
 }
 
 int HaxeLanguage::find_function(const String &p_function, const String &p_code) const {
-	// The tokenizer is shared with the metadata parser, but for jumping to a
-	// function a line scan is enough and matches the editor's expectations.
 	int line = 1;
 	int index = 0;
 	while (index < p_code.length()) {
@@ -436,14 +400,12 @@ void HaxeLanguage::auto_indent_code(String &p_code, int p_from_line, int p_to_li
 				closes++;
 			}
 		}
-		// A line that starts with a closing brace already consumed one level.
 		int delta = opens - closes;
 		if (dedent && delta < 0) {
 			delta = 0;
 		}
 		indent = MAX(0, indent + delta);
 		if (line.ends_with("{")) {
-			// The opening brace counted above already accounts for it.
 		}
 	}
 	p_code = String("\n").join(lines);
@@ -452,8 +414,6 @@ void HaxeLanguage::auto_indent_code(String &p_code, int p_from_line, int p_to_li
 void HaxeLanguage::add_global_constant(const StringName &p_variable, const Variant &p_value) {
 	global_constants[p_variable] = p_value;
 }
-
-/* ---- Debugger ---------------------------------------------------------- */
 
 void HaxeLanguage::refresh_debug_info() {
 	debug_error = String();
@@ -566,8 +526,6 @@ Vector<ScriptLanguage::StackInfo> HaxeLanguage::debug_get_current_stack_info() {
 	return debug_stack;
 }
 
-/* ---- Reload ------------------------------------------------------------ */
-
 void HaxeLanguage::reload_all_scripts() {
 	Vector<HaxeScript *> all;
 	{
@@ -601,8 +559,6 @@ void HaxeLanguage::reload_tool_script(const Ref<Script> &p_script, bool p_soft_r
 }
 
 void HaxeLanguage::reload_dependent_scripts(HaxeScript *p_script) {
-	// A cascade is already refreshing this tree of scripts; let it finish so
-	// the reload of a dependent does not start a second walk.
 	if (p_script == nullptr || reloading_dependents) {
 		return;
 	}
@@ -676,8 +632,6 @@ void HaxeLanguage::unregister_script(HaxeScript *p_script) {
 	scripts.erase(p_script);
 }
 
-/* ---- Loader ------------------------------------------------------------ */
-
 void HaxeLanguage::get_recognized_extensions(List<String> *p_extensions) const {
 	p_extensions->push_back("hx");
 }
@@ -693,12 +647,6 @@ void HaxeLanguage::get_public_constants(List<Pair<String, Variant>> *p_constants
 }
 
 void HaxeLanguage::get_public_annotations(List<MethodInfo> *p_annotations) const {
-	// The annotations understood by the module. Exposed so the editor can
-	// document them alongside built-in language keywords: `--doctool` turns
-	// this list into `@Haxe.xml`. Keep it in sync with the completion list in
-	// `haxe_completion.cpp` and with the argument handling in `haxe_source.cpp`
-	// (`@:exportRange` reads up to three arguments, `@:exportEnum` reads one or
-	// more, `@:exportFile` reads an optional filter).
 	p_annotations->push_back(MethodInfo("@:export"));
 	p_annotations->push_back(MethodInfo("@:exported"));
 	p_annotations->push_back(MethodInfo("@:exportGroup", PropertyInfo(Variant::STRING, "name")));
@@ -730,8 +678,6 @@ void HaxeLanguage::get_public_annotations(List<MethodInfo> *p_annotations) const
 	p_annotations->push_back(MethodInfo("@:static"));
 }
 
-/* ---- Profiling --------------------------------------------------------- */
-
 void HaxeLanguage::profiling_start() {
 	profiling_frame = 0;
 }
@@ -746,9 +692,6 @@ void HaxeLanguage::profiling_set_save_native_calls(bool p_enable) {
 int HaxeLanguage::profiling_get_accumulated_data(ProfilingInfo *p_info_arr, int p_info_max) {
 	(void)p_info_arr;
 	(void)p_info_max;
-	// The hxcpp runtime does not expose per-function timing hooks without
-	// instrumentation. Reporting zero entries is accurate; the profiler shows
-	// no Haxe rows instead of fabricated data.
 	return 0;
 }
 
@@ -758,11 +701,7 @@ int HaxeLanguage::profiling_get_frame_data(ProfilingInfo *p_info_arr, int p_info
 	return 0;
 }
 
-/* ---- Class discovery --------------------------------------------------- */
-
 bool HaxeLanguage::handles_global_class_type(const String &p_type) const {
-	// The resource loader reports `HaxeScript`; `Haxe` is the language name and
-	// is accepted for extensions that register global classes by language.
 	return p_type == "Haxe" || p_type == "HaxeScript";
 }
 
@@ -770,14 +709,9 @@ String HaxeLanguage::get_global_class_name(const String &p_path, String *r_base_
 	return HaxeProject::get_global_class_name(p_path, r_base_type, r_icon_path, r_is_abstract, r_is_tool);
 }
 
-/* ---- Build and library ------------------------------------------------- */
-
 HaxeBuild::Result HaxeLanguage::build_project(bool p_release, bool p_editor, bool p_force, String &r_error) {
 	MutexLock lock_guard(lock);
 	if (build_session != nullptr) {
-		// A background compile started from the editor panel is still running.
-		// Wait for it rather than starting a second compiler that would write
-		// the same output file, then continue with the requested build.
 		while (build_session->is_running()) {
 			build_session->poll();
 			OS::get_singleton()->delay_usec(2000);
@@ -821,8 +755,6 @@ bool HaxeLanguage::poll_build() {
 	if (build_session->poll()) {
 		return true;
 	}
-	// The compiler exited: publish its output immediately so the build log is
-	// complete even before the panel picks the result up.
 	const HaxeBuild::Result &result = build_session->get_result();
 	last_build_log = result.raw_output;
 	if (!result.success) {
@@ -913,9 +845,6 @@ HaxeLibrary *HaxeLanguage::get_script_library(HaxeScript *p_script) {
 	}
 #endif
 
-	// An exported game has no build directory and no Haxe toolchain: the
-	// compiled library travels inside the pck and is extracted to a real file
-	// and loaded directly, instead of going through the build path below.
 	if (!editor) {
 		String packaged = HaxeProject::extract_packaged_library();
 		if (!packaged.is_empty()) {
@@ -964,10 +893,6 @@ HaxeLibrary *HaxeLanguage::get_script_library(HaxeScript *p_script) {
 		last_build_log = result.raw_output;
 		if (!result.success) {
 			last_build_error = result.message;
-			// A compile failure reports a count in `message`; the parsed
-			// diagnostics say which file and line are wrong, and this error
-			// reaches the user without the build panel that normally lists
-			// them (a Run, or a scene loading a script before the first build).
 			const String details = HaxeBuild::format_errors(result);
 			HaxeRuntime::report_error(vformat("Haxe build failed for '%s':\n%s%s", p_script ? p_script->get_path() : String("<unknown>"), result.message, details.is_empty() ? String() : "\n" + details));
 			return nullptr;
@@ -998,8 +923,6 @@ HaxeLibrary *HaxeLanguage::get_script_library(HaxeScript *p_script) {
 	refresh_debug_info();
 	return library;
 }
-
-/* ---- Resource loader --------------------------------------------------- */
 
 Ref<Resource> ResourceFormatLoaderHaxe::load(const String &p_path, const String &p_original_path, Error *r_error, bool p_use_sub_threads, float *r_progress, CacheMode p_cache_mode) {
 	(void)p_use_sub_threads;
@@ -1037,8 +960,6 @@ String ResourceFormatLoaderHaxe::get_resource_type(const String &p_path) const {
 	}
 	return String();
 }
-
-/* ---- Resource saver ---------------------------------------------------- */
 
 Error ResourceFormatSaverHaxe::save(const Ref<Resource> &p_resource, const String &p_path, uint32_t p_flags) {
 	(void)p_flags;

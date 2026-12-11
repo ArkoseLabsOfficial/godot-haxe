@@ -57,22 +57,14 @@ static Ref<ResourceFormatSaverHaxe> haxe_resource_saver;
 
 #ifdef TOOLS_ENABLED
 static void _haxe_editor_init() {
-	// Web exports need Emscripten, which is normally installed outside the
-	// editor's PATH: a desktop launch does not source `emsdk_env.sh`, so
-	// `emcc --version` working in a terminal says nothing about the editor's
-	// environment.
 	HaxeBuild::register_web_editor_settings();
 
 	HaxeProject::register_editor_settings();
 
-	// The export plugin compiles and packages the game library every time the
-	// project is exported.
 	Ref<HaxeExportPlugin> haxe_export;
 	haxe_export.instantiate();
 	EditorExport::get_singleton()->add_export_plugin(haxe_export);
 
-	// The highlighter is instantiated once and cloned per editor instance by
-	// the script editor.
 	Ref<HaxeSyntaxHighlighter> haxe_syntax_highlighter;
 	haxe_syntax_highlighter.instantiate();
 	ScriptEditor::get_singleton()->register_syntax_highlighter(haxe_syntax_highlighter);
@@ -81,10 +73,6 @@ static void _haxe_editor_init() {
 
 void initialize_haxe_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
-		// The host API marker is searched for in an export template
-		// (`HAXE_EXPORT.md` §3); passing it to `print_verbose()` is what keeps it
-		// in the binary in every build, since a string that is never read is
-		// dropped. Only printed with `--verbose`.
 		print_verbose("Haxe module host API marker: " HXGODOT_TEMPLATE_ABI_MARKER);
 
 		GDREGISTER_CLASS(HaxeScript);
@@ -106,9 +94,6 @@ void initialize_haxe_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		EditorNode::add_init_callback(_haxe_editor_init);
 
-		// `--build-solutions` compiles the project's editor library, so a
-		// broken Haxe script fails the editor launch instead of appearing
-		// later as a runtime error.
 		EditorNode::add_build_callback(HaxeEditorPlugin::build_solutions);
 	}
 
@@ -136,7 +121,6 @@ void uninitialize_haxe_module(ModuleInitializationLevel p_level) {
 
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
-		// Editor plugins are owned by the editor and torn down with it.
 	}
 #endif
 }

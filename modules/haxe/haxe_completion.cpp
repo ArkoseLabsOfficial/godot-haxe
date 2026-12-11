@@ -55,8 +55,6 @@ bool is_blank(char32_t p_char) {
 	return p_char == ' ' || p_char == '\t' || p_char == '\r';
 }
 
-/* One completion request: the text without the caret, where the caret is and
- * what surrounds it. */
 struct CompletionContext {
 	String text;
 	int caret = 0;
@@ -67,13 +65,8 @@ struct CompletionContext {
 	bool member_access = false;
 	bool type_position = false;
 	bool import_position = false;
-	/* On an `import`/`using` line, the dotted path already typed before the
-	 * identifier under the caret, including its trailing dot (for example
-	 * "godot." for `import godot.No|`). Empty when nothing has been typed
-	 * after the keyword yet. */
 	String import_prefix;
 	Vector<String> receiver;
-	/* Inside a `@:` metadata annotation that is being typed. */
 	bool metadata_position = false;
 	bool metadata_has_colon = false;
 };
@@ -95,13 +88,6 @@ String strip_marker(const String &p_code, int &r_caret, int &r_line, int &r_colu
 	return text;
 }
 
-/* Reads the expression that ends at `p_delimiter`, the index of the `.` of a
- * member access or the `(` of a call. A plain name is one segment; a chained
- * member access is several (`foo.bar`), and a call keeps its argument list as
- * the segment that produces its result (`get_parent()`, `Vector2(1, 2)`, so
- * `get_parent().add_child` has two segments). Returns false when the text
- * cannot be read as an expression, and reports where the expression starts
- * through `r_start`. */
 bool scan_receiver(const String &p_text, int p_delimiter, Vector<String> &r_segments, int *r_start = nullptr) {
 	r_segments.clear();
 	int i = p_delimiter;
@@ -115,12 +101,6 @@ bool scan_receiver(const String &p_text, int p_delimiter, Vector<String> &r_segm
 			break;
 		}
 		if (p_text[j] == ')') {
-			/* The expression is a call result (`get_parent()`,
-			 * `get_node("X")`). Capture the whole call expression as one
-			 * segment; `resolve_receiver` looks the called member's return type
-			 * up, so the members of the produced value complete. An expression
-			 * with no named callee (a parenthesized group such as `(a + b)`)
-			 * stays unknown. */
 			int open = j;
 			int paren_depth = 0;
 			bool matched = false;
@@ -199,8 +179,6 @@ bool analyze_code(const String &p_code, CompletionContext &r_context) {
 	int line_start = newline < 0 ? 0 : newline + 1;
 	r_context.line_prefix = p_code.substr(line_start, prefix_start - line_start);
 
-	// A metadata annotation being typed (`@:ex|`, or `@|`). Metadata only
-	// starts with `@`, so no other construct can produce this prefix.
 	String metadata_head = r_context.line_prefix.rstrip(" \t");
 	if (metadata_head.ends_with("@:")) {
 		r_context.metadata_position = true;
@@ -212,8 +190,6 @@ bool analyze_code(const String &p_code, CompletionContext &r_context) {
 		return true;
 	}
 
-	// An `import` or `using` (or `package`) line is completed from package and
-	// type names, not as member access, even though it contains dots.
 	String line_so_far = (r_context.line_prefix + r_context.prefix).strip_edges();
 	bool is_import_line = line_so_far == "import" || line_so_far.begins_with("import ") || line_so_far.begins_with("import\t");
 	bool is_using_line = line_so_far == "using" || line_so_far.begins_with("using ") || line_so_far.begins_with("using\t");
@@ -256,22 +232,16 @@ bool analyze_code(const String &p_code, CompletionContext &r_context) {
 	return true;
 }
 
-/* ------------------------------------------------------------ type model -- */
-
 struct ResolvedType {
 	String name;
 	bool project = false;
 	bool bridge = false;
 	bool std = false;
-	/* A type installed as a Haxe library. */
 	bool library = false;
-	/* A GDScript global class (`class_name X`) of the project. */
 	bool gdscript = false;
 	bool valid = false;
 };
 
-/* Strips generic arguments and the `?` nullability marker from a type
- * expression: `?Array<Int>` becomes `Array`. */
 String clean_type_name(const String &p_type) {
 	String name = p_type.strip_edges();
 	while (name.begins_with("?")) {
@@ -287,14 +257,6 @@ String clean_type_name(const String &p_type) {
 	return name;
 }
 
-/* ------------------------------------------------------- bridge classes -- */
-
-/* Hand written classes shipped next to the generated bindings: the global
- * scope (`godot.GD`), the binding registry (`godot.Registry`) and the hxgodot
- * runtime (`hxgodot.Native`, `hxgodot.NativeObject`, `hxgodot.VariantOps`).
- * They are not engine classes, so api.json has no record of them; parsing the
- * support files once gives completion and lookup their real members instead
- * of an empty list. */
 const HashMap<String, HaxeClassInfo> &bridge_classes() {
 	static HashMap<String, HaxeClassInfo> classes;
 	static bool initialized = false;
@@ -352,7 +314,6 @@ bool find_bridge_class(const String &p_name, HaxeClassInfo &r_info) {
 	return false;
 }
 
-/* Bridge classes of one package, by their short name. */
 Vector<String> bridge_class_names(const String &p_package) {
 	Vector<String> names;
 	for (const KeyValue<String, HaxeClassInfo> &entry : bridge_classes()) {
@@ -392,8 +353,6 @@ ResolvedType classify_type(const String &p_type) {
 		result.valid = true;
 		return result;
 	}
-	/* A GDScript global class. Its name is a plain identifier, so it is
-	 * matched by what was written. */
 	HaxeGDScriptLibrary *gdscript = HaxeGDScriptLibrary::get_singleton();
 	if (gdscript->has_type(name)) {
 		result.name = name;
@@ -401,9 +360,6 @@ ResolvedType classify_type(const String &p_type) {
 		result.valid = true;
 		return result;
 	}
-	/* A qualified standard library type (`haxe.io.Bytes`) is matched by its
-	 * full name. A bare name only matches a top level type, so `haxe.Resource`
-	 * cannot take the place of the engine's `Resource`. */
 	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 	if (name.contains(".") && stdlib->has_type(name)) {
 		result.name = name;
@@ -411,8 +367,6 @@ ResolvedType classify_type(const String &p_type) {
 		result.valid = true;
 		return result;
 	}
-	/* A qualified library type (`hxbit.Serializable`) is matched by its full
-	 * name as well; a bare name is matched further down, after the engine. */
 	HaxeLibraryIndex *libraries = HaxeLibraryIndex::get_singleton();
 	if (name.contains(".") && libraries->has_type(name)) {
 		result.name = name;
@@ -431,9 +385,6 @@ ResolvedType classify_type(const String &p_type) {
 		result.valid = true;
 		return result;
 	}
-	/* A bare library type resolves when the installed libraries agree on one
-	 * declaration; the engine and the standard library were tried first, so a
-	 * library can never shadow them. */
 	if (libraries->has_type(short_name)) {
 		result.name = short_name;
 		result.library = true;
@@ -442,9 +393,6 @@ ResolvedType classify_type(const String &p_type) {
 	return result;
 }
 
-/* Local variables and parameters, resolved by a light scan of the source.
- * Only declarations with an explicit type are recorded; this is deliberately
- * best effort and stays within the current file. */
 void collect_declared_types(const String &p_text, HashMap<String, String> &r_types) {
 	const int length = p_text.length();
 
@@ -493,8 +441,6 @@ void collect_declared_types(const String &p_text, HashMap<String, String> &r_typ
 	int i = 0;
 	while (i < length) {
 		char32_t c = p_text[i];
-		// Skip comments and string literals so declarations inside them are
-		// not picked up.
 		if (c == '/' && i + 1 < length && p_text[i + 1] == '/') {
 			while (i < length && p_text[i] != '\n') {
 				i++;
@@ -523,9 +469,6 @@ void collect_declared_types(const String &p_text, HashMap<String, String> &r_typ
 		}
 
 		bool boundary = i == 0 || !is_ident_char(p_text[i - 1]);
-		// `var` and `final` declare a local. The name may be separated from
-		// the keyword by whitespace (`var v:Vector2`), so whitespace is
-		// skipped before reading the name.
 		bool is_var = boundary && c == 'v' && p_text.substr(i, 3) == "var" && (i + 3 >= length || !is_ident_char(p_text[i + 3]));
 		bool is_final = boundary && c == 'f' && p_text.substr(i, 5) == "final" && (i + 5 >= length || !is_ident_char(p_text[i + 5]));
 		if (is_var || is_final) {
@@ -549,10 +492,6 @@ void collect_declared_types(const String &p_text, HashMap<String, String> &r_typ
 							r_types[name] = type;
 						}
 					} else if (colon < length && p_text[colon] == '=') {
-						// No explicit `:Type`, but the initializer still
-						// carries one for the common cases (`var n = new
-						// Node()` completes Node members). The expression
-						// runs to the end of the line at bracket depth zero.
 						int value_start = colon + 1;
 						int value_end = value_start;
 						int depth = 0;
@@ -582,8 +521,6 @@ void collect_declared_types(const String &p_text, HashMap<String, String> &r_typ
 		}
 
 		if (c == '(') {
-			// A parameter list follows an identifier that is not a control flow
-			// keyword.
 			int j = i - 1;
 			while (j >= 0 && is_blank(p_text[j])) {
 				j--;
@@ -660,8 +597,6 @@ void collect_declared_types(const String &p_text, HashMap<String, String> &r_typ
 	}
 }
 
-/* Member type of a resolved owner, following project scripts into the engine
- * bindings. */
 ResolvedType resolve_member_type(const ResolvedType &p_owner, const String &p_member, bool p_static) {
 	ResolvedType result;
 	if (!p_owner.valid) {
@@ -705,7 +640,6 @@ ResolvedType resolve_member_type(const ResolvedType &p_owner, const String &p_me
 	return classify_type(member.get("type", String()));
 }
 
-/* Joins the first `p_count` segments of a receiver with dots. */
 String join_receiver(const Vector<String> &p_receiver, int p_count) {
 	String joined;
 	for (int i = 0; i < p_count; i++) {
@@ -717,17 +651,11 @@ String join_receiver(const Vector<String> &p_receiver, int p_count) {
 	return joined;
 }
 
-/* The member name of a receiver segment. A plain segment is already a name;
- * a call segment (`get_parent()`, `Vector2(1, 2)`) names the function or
- * constructor before its argument list. */
 String receiver_segment_name(const String &p_segment) {
 	int paren = p_segment.find("(");
 	return paren < 0 ? p_segment : p_segment.substr(0, paren).strip_edges();
 }
 
-/* Splits the argument list of a call segment (`get_node("X", Sprite2D)`) at
- * its top level commas. Returns an empty list when the segment is not a
- * balanced call. */
 Vector<String> split_call_arguments(const String &p_segment) {
 	Vector<String> arguments;
 	int open = p_segment.find("(");
@@ -754,8 +682,6 @@ Vector<String> split_call_arguments(const String &p_segment) {
 	return arguments;
 }
 
-/* True when an argument is a bare type name (`Sprite2D`, `godot.Node2D`): no
- * operators, quotes, argument lists or literals. */
 bool looks_like_type_argument(const String &p_argument) {
 	String text = p_argument.strip_edges();
 	if (text.is_empty()) {
@@ -775,9 +701,6 @@ bool looks_like_type_argument(const String &p_argument) {
 	return true;
 }
 
-/* A trailing bare type argument (`get_node("X", Sprite2D)`) refines the result
- * of a call to that type, the way Haxe's `Class<T>` overloads do. Returns an
- * invalid type when the last argument is not a type. */
 ResolvedType trailing_type_argument(const String &p_segment) {
 	Vector<String> arguments = split_call_arguments(p_segment);
 	if (arguments.size() < 2) {
@@ -790,12 +713,7 @@ ResolvedType trailing_type_argument(const String &p_segment) {
 	return classify_type(last);
 }
 
-/* The result of a call segment (`get_node("X")`, `Vector2(1, 2)`,
- * `cast(value, Sprite2D)`). `p_owner` is the type the call is a member of (the
- * edited class for a bare call such as `get_parent()`).
- */
 ResolvedType resolve_call_segment(const ResolvedType &p_owner, const String &p_segment) {
-	// `cast(value, Type)` names the target type directly.
 	String text = p_segment.strip_edges();
 	if (text.begins_with("cast(")) {
 		ResolvedType cast = trailing_type_argument(text);
@@ -809,11 +727,8 @@ ResolvedType resolve_call_segment(const ResolvedType &p_owner, const String &p_s
 		ordinary = resolve_member_type(p_owner, callee, false);
 	}
 	if (!ordinary.valid) {
-		// A constructor call (`Vector2(1, 2).x`) names a type directly.
 		ordinary = classify_type(callee);
 	}
-	// A typed accessor (`get_node("X", Sprite2D)`) or a call whose result is a
-	// generic engine object is refined by a trailing type argument.
 	ResolvedType type_argument = trailing_type_argument(p_segment);
 	if (type_argument.valid) {
 		bool untyped_result = !ordinary.valid || ordinary.name == "Node" || ordinary.name == "Object" ||
@@ -826,13 +741,6 @@ ResolvedType resolve_call_segment(const ResolvedType &p_owner, const String &p_s
 	return ordinary;
 }
 
-/* Resolves the receiver of a member access. Returns an invalid type when the
- * receiver is not understood.
- *
- * A receiver may start with a qualified type name (`godot.Node2D`,
- * `game.Main`) instead of a single identifier, so every dotted prefix is tried
- * from the longest down and the first one that names a type wins. The
- * remaining segments are member accesses. */
 ResolvedType resolve_receiver(const CompletionContext &p_context, const String &p_script_path, HashMap<String, String> &r_locals, bool &r_is_static) {
 	ResolvedType result;
 	r_is_static = false;
@@ -854,9 +762,6 @@ ResolvedType resolve_receiver(const CompletionContext &p_context, const String &
 		result.project = true;
 		result.valid = true;
 	} else if (first == "super") {
-		/* `super` is the base class instance, so its instance members (the
-		 * engine virtuals such as `_process`, and everything inherited) are
-		 * reachable through it. */
 		if (!has_script) {
 			return result;
 		}
@@ -867,10 +772,6 @@ ResolvedType resolve_receiver(const CompletionContext &p_context, const String &
 	} else if (r_locals.has(first)) {
 		result = classify_type(r_locals[first]);
 	} else if (first.contains("(")) {
-		/* A call result at the head of the receiver (`get_parent().add_child`,
-		 * `cast(x, Sprite2D).position`): the value is whatever the called
-		 * member returns, read as an implicit-`this` member of the edited
-		 * class. `cast` and a trailing type argument name the type directly. */
 		ResolvedType self_type;
 		if (has_script) {
 			self_type.name = script_info.fq_name.is_empty() ? script_info.name : script_info.fq_name;
@@ -887,15 +788,10 @@ ResolvedType resolve_receiver(const CompletionContext &p_context, const String &
 			if (candidate.valid) {
 				result = candidate;
 				index = length;
-				/* Naming a type means the receiver is a class reference, not
-				 * an instance. */
 				r_is_static = true;
 				break;
 			}
 		}
-		/* Implicit `this`: `position.x` inside a method means
-		 * `this.position.x`. Only tried when the first segment is not a type
-		 * or a local, so an explicit name always wins. */
 		if (!result.valid && has_script) {
 			ResolvedType self_type;
 			self_type.name = script_info.fq_name.is_empty() ? script_info.name : script_info.fq_name;
@@ -908,8 +804,6 @@ ResolvedType resolve_receiver(const CompletionContext &p_context, const String &
 		}
 	}
 	for (int i = index; i < p_context.receiver.size(); i++) {
-		// A call segment (`get_parent()`) resolves through the called member's
-		// return type, so members of a call result complete.
 		const String &segment = p_context.receiver[i];
 		if (segment.contains("(")) {
 			result = resolve_call_segment(result, segment);
@@ -919,13 +813,10 @@ ResolvedType resolve_receiver(const CompletionContext &p_context, const String &
 		if (!result.valid) {
 			return result;
 		}
-		/* Whatever the member is, the result is a value, not a type. */
 		r_is_static = false;
 	}
 	return result;
 }
-
-/* -------------------------------------------------------------- listings -- */
 
 bool prefix_matches(const String &p_text, const String &p_prefix) {
 	if (p_prefix.is_empty()) {
@@ -941,8 +832,6 @@ void add_option(List<ScriptLanguage::CodeCompletionOption> *r_options, const Str
 }
 
 void add_project_members(const CompletionContext &p_context, const HaxeClassInfo &p_info, bool p_include_static, bool p_include_instance, HashSet<String> &r_seen, List<ScriptLanguage::CodeCompletionOption> *r_options) {
-	/* Every declared variable is offered, not only the `@:export` ones: the
-	 * inspector needs exports, but completion should list plain fields too. */
 	for (const HaxeMemberInfo &member : p_info.variables) {
 		if (member.is_static ? !p_include_static : !p_include_instance) {
 			continue;
@@ -1103,8 +992,6 @@ void add_class_options(const CompletionContext &p_context, List<ScriptLanguage::
 		}
 		add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER_USER_CODE);
 	}
-	/* The project's GDScript global classes, so a Haxe script can name one
-	 * (`MyClass.staticFunction()`, `get_node("x", MyClass)`). */
 	for (const String &name : HaxeGDScriptLibrary::get_singleton()->get_type_names()) {
 		if (name.is_empty() || seen.has(name) || !prefix_matches(name, p_context.prefix)) {
 			continue;
@@ -1125,9 +1012,6 @@ void add_class_options(const CompletionContext &p_context, List<ScriptLanguage::
 		seen.insert(entry.key);
 		add_option(r_options, entry.key, entry.key, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
 	}
-	/* The Haxe standard library: top level names by their short name
-	 * (`Array`, `String`, `StringTools`, ...) and the rest by their full name
-	 * (`haxe.io.Bytes`). */
 	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 	if (stdlib->ensure_indexed()) {
 		for (const String &name : stdlib->get_type_names()) {
@@ -1138,8 +1022,6 @@ void add_class_options(const CompletionContext &p_context, List<ScriptLanguage::
 			add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
 		}
 	}
-	/* Installed libraries, by their full name, so a class from `hxbit`,
-	 * `heaps`, ... is offered just like the standard library's. */
 	HaxeLibraryIndex *libraries = HaxeLibraryIndex::get_singleton();
 	if (libraries->ensure_indexed()) {
 		for (const String &name : libraries->get_type_names()) {
@@ -1154,16 +1036,12 @@ void add_class_options(const CompletionContext &p_context, List<ScriptLanguage::
 
 void add_import_options(const CompletionContext &p_context, List<ScriptLanguage::CodeCompletionOption> *r_options) {
 	HaxeApiIndex *index = HaxeApiIndex::get_singleton();
-	// The dotted path typed before the identifier under the caret, with its
-	// trailing dot removed ("godot" for `import godot.No|`).
 	String package = p_context.import_prefix;
 	if (package.ends_with(".")) {
 		package = package.substr(0, package.length() - 1);
 	}
 
 	if (package.is_empty()) {
-		// Nothing after the keyword yet: offer the top level packages and any
-		// project class that has no package.
 		HashSet<String> seen;
 		if (prefix_matches("godot", p_context.prefix)) {
 			seen.insert("godot");
@@ -1185,7 +1063,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 			seen.insert(root);
 			add_option(r_options, root, root, ScriptLanguage::CODE_COMPLETION_KIND_PLAIN_TEXT, ScriptLanguage::LOCATION_OTHER_USER_CODE);
 		}
-		// Top level standard library packages (`haxe`, `sys`).
 		HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 		if (stdlib->ensure_indexed()) {
 			for (const String &root : stdlib->get_subpackages(String())) {
@@ -1196,7 +1073,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 				add_option(r_options, root, root, ScriptLanguage::CODE_COMPLETION_KIND_PLAIN_TEXT, ScriptLanguage::LOCATION_OTHER);
 			}
 		}
-		// Top level packages of the installed libraries.
 		HaxeLibraryIndex *libraries = HaxeLibraryIndex::get_singleton();
 		if (libraries->ensure_indexed()) {
 			for (const String &root : libraries->get_subpackages(String())) {
@@ -1216,8 +1092,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 				add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
 			}
 		}
-		// The global scope (`GD`) and the binding registry are hand written
-		// classes that api.json does not describe.
 		for (const String &name : bridge_class_names("godot")) {
 			if (prefix_matches(name, p_context.prefix)) {
 				add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
@@ -1244,7 +1118,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 		return;
 	}
 
-	// A project (or library) package: offer the types declared in it.
 	HashSet<String> seen;
 	for (const HaxeClassInfo &info : HaxeProject::get_all_classes()) {
 		String name = info.fq_name.is_empty() ? info.name : info.fq_name;
@@ -1257,8 +1130,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 			}
 		}
 
-		// Secondary types declared in the same file are imported as
-		// `import <package>.<FileName>.<Type>`.
 		if (name == package) {
 			for (const String &secondary : info.secondary_classes) {
 				if (!seen.has(secondary) && prefix_matches(secondary, p_context.prefix)) {
@@ -1268,7 +1139,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 			}
 		}
 
-		// Sub-packages of the typed path.
 		if (name.begins_with(package + ".")) {
 			String remainder = name.substr(package.length() + 1);
 			if (remainder.contains(".")) {
@@ -1281,7 +1151,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 		}
 	}
 
-	// Standard library types and packages at the typed path (`import haxe.`).
 	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 	if (stdlib->ensure_indexed()) {
 		for (const String &short_name : stdlib->get_package_types(package)) {
@@ -1300,7 +1169,6 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 		}
 	}
 
-	// Installed library types and packages at the typed path (`import hxbit.`).
 	HaxeLibraryIndex *libraries = HaxeLibraryIndex::get_singleton();
 	if (libraries->ensure_indexed()) {
 		for (const String &short_name : libraries->get_package_types(package)) {
@@ -1338,13 +1206,6 @@ void add_keyword_options(const CompletionContext &p_context, List<ScriptLanguage
 	}
 }
 
-/* The annotations offered after `@` / `@:`.
- *
- * The first block is the metadata the Haxe module itself interprets; keep it in
- * sync with the checks in haxe_source.cpp, with `HaxeLanguage::get_public_annotations()`
- * and with HAXE_LANGUAGE.md. The second block is the metadata the Haxe compiler
- * understands, so the editor suggests the annotations a user coming from the
- * Haxe ecosystem expects. */
 void add_metadata_options(const CompletionContext &p_context, List<ScriptLanguage::CodeCompletionOption> *r_options) {
 	static const char *MODULE_ANNOTATIONS[] = {
 		"abstract",
@@ -1359,8 +1220,6 @@ void add_metadata_options(const CompletionContext &p_context, List<ScriptLanguag
 		"tool",
 		nullptr
 	};
-	/* Metadata recognized by the Haxe compiler (the standard set from the
-	 * manual's "Metadata" page). */
 	static const char *HAXE_ANNOTATIONS[] = {
 		"abstract", "access", "allow", "arrayAccess", "autoBuild", "bind", "build",
 		"compilerGenerated", "coreApi", "coreType", "cpp", "cs", "deprecated", "doc",
@@ -1383,8 +1242,6 @@ void add_metadata_options(const CompletionContext &p_context, List<ScriptLanguag
 				continue;
 			}
 			seen.insert(name);
-			// The `@:` already typed stays in place; after a bare `@` the
-			// colon is inserted with the name (`@` + `:export`).
 			String display = p_context.metadata_has_colon ? name : "@:" + name;
 			String insert = p_context.metadata_has_colon ? name : ":" + name;
 			add_option(r_options, display, insert, ScriptLanguage::CODE_COMPLETION_KIND_PLAIN_TEXT, ScriptLanguage::LOCATION_OTHER);
@@ -1393,8 +1250,6 @@ void add_metadata_options(const CompletionContext &p_context, List<ScriptLanguag
 }
 
 void add_scope_options(const CompletionContext &p_context, const String &p_script_path, List<ScriptLanguage::CodeCompletionOption> *r_options) {
-	// Members of the class the caret is in are directly accessible, including
-	// the ones inherited from project base classes.
 	HaxeClassInfo info;
 	if (!p_script_path.is_empty() && HaxeProject::get_class_info(p_script_path, info) && info.valid) {
 		HashSet<String> seen;
@@ -1419,16 +1274,12 @@ void add_scope_options(const CompletionContext &p_context, const String &p_scrip
 			}
 			current = parent.name;
 		}
-		// Types declared next to the edited class are directly visible here:
-		// a file with `class Main { ... } class Helper { ... }` can use
-		// `Helper` by name from `Main`.
 		for (const HaxeSecondaryTypeInfo &type : info.secondary_types) {
 			if (prefix_matches(type.name, p_context.prefix)) {
 				add_option(r_options, type.name, type.name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_LOCAL);
 			}
 		}
 	}
-	// Locals and parameters.
 	HashMap<String, String> locals;
 	collect_declared_types(p_context.text, locals);
 	for (const KeyValue<String, String> &entry : locals) {
@@ -1438,8 +1289,6 @@ void add_scope_options(const CompletionContext &p_context, const String &p_scrip
 		add_option(r_options, entry.key, entry.key, ScriptLanguage::CODE_COMPLETION_KIND_VARIABLE, ScriptLanguage::LOCATION_LOCAL);
 	}
 }
-
-/* ------------------------------------------------------- lookup plumbing -- */
 
 ScriptLanguage::LookupResultType lookup_kind(const String &p_kind) {
 	if (p_kind == "property") {
@@ -1460,11 +1309,6 @@ ScriptLanguage::LookupResultType lookup_kind(const String &p_kind) {
 	return ScriptLanguage::LOOKUP_RESULT_CLASS;
 }
 
-/* ---------------------------------------------------------- call hints -- */
-
-/* Replaces the contents of string literals and comments with spaces while
- * keeping every character's position. The call hint scanner walks the text
- * backwards, so a `(` or `,` inside a string or comment must not count. */
 String mask_literals(const String &p_text) {
 	String masked = p_text;
 	int length = masked.length();
@@ -1521,9 +1365,6 @@ String mask_literals(const String &p_text) {
 	return masked;
 }
 
-/* The parameters of a function as a call hint needs them: the declared types,
- * the declared names and which of them may be omitted, plus a trailing rest
- * argument. */
 struct CallSignature {
 	String return_type;
 	Vector<String> arg_types;
@@ -1532,9 +1373,6 @@ struct CallSignature {
 	bool vararg = false;
 };
 
-/* Looks a function up on a resolved owner, following project scripts into the
- * engine bindings, the way `resolve_member_type` follows them for a member's
- * type. Fills `r_signature` and returns true when the member is a function. */
 bool resolve_member_function(const ResolvedType &p_owner, const String &p_member, CallSignature &r_signature) {
 	if (!p_owner.valid) {
 		return false;
@@ -1583,8 +1421,6 @@ bool resolve_member_function(const ResolvedType &p_owner, const String &p_member
 	r_signature.return_type = member.get("type", String());
 	r_signature.vararg = Variant(member.get("vararg", false)).operator bool();
 	Array args = member.get("args", Array());
-	/* Metadata without parameter names (an older api.json) still yields a
-	 * useful hint from the types alone. */
 	Array names = member.get("arg_names", Array());
 	for (int i = 0; i < args.size(); i++) {
 		r_signature.arg_types.push_back(args[i]);
@@ -1594,9 +1430,6 @@ bool resolve_member_function(const ResolvedType &p_owner, const String &p_member
 	return true;
 }
 
-/* Formats a hint the way `CodeEdit` expects: the return type, the name, the
- * parameters, and 0xFFFF around the parameter the caret is on (the same marker
- * GDScript uses). */
 void build_call_hint(const String &p_name, const CallSignature &p_signature, int p_argument, String &r_hint) {
 	String hint;
 	if (!p_signature.return_type.is_empty()) {
@@ -1639,10 +1472,6 @@ void build_call_hint(const String &p_name, const CallSignature &p_signature, int
 	r_hint = hint;
 }
 
-/* Produces a call hint when the caret sits inside a call's argument list. The
- * callee is read from the text before the `(`, the function is looked up on its
- * receiver, and the argument under the caret is the number of top-level commas
- * before it. Returns false when the caret is not inside a resolvable call. */
 bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) {
 	int caret = 0;
 	int line = 0;
@@ -1650,9 +1479,6 @@ bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) 
 	String text = strip_marker(p_code, caret, line, column);
 	String masked = mask_literals(text);
 
-	/* The innermost unclosed `(` before the caret. A `[` or `{` closer to the
-	 * caret means the caret is in an array or block literal, which has no
-	 * argument list to hint at. */
 	int open = -1;
 	int depth = 0;
 	for (int i = caret - 1; i >= 0; i--) {
@@ -1682,7 +1508,6 @@ bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) 
 		return false;
 	}
 
-	/* `function foo(` declares a function; its parameter list is not a call. */
 	int word_end = chain_start;
 	while (word_end > 0 && is_blank(masked[word_end - 1])) {
 		word_end--;
@@ -1712,8 +1537,6 @@ bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) 
 	CallSignature signature;
 	bool found = false;
 	if (chain.size() >= 2) {
-		/* An explicit receiver (`self.play(`): the segments before the callee
-		 * resolve to the type the call is a member of. */
 		CompletionContext receiver_context;
 		receiver_context.text = text;
 		receiver_context.receiver.resize(chain.size() - 1);
@@ -1725,8 +1548,6 @@ bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) 
 		ResolvedType owner = resolve_receiver(receiver_context, p_path, locals, is_static);
 		found = resolve_member_function(owner, callee, signature);
 	} else if (!p_path.is_empty()) {
-		/* A bare name is an implicit-`this` member of the edited class, which
-		 * reaches the engine methods through the base chain as well. */
 		HaxeClassInfo script_info;
 		if (HaxeProject::get_class_info(p_path, script_info) && script_info.valid) {
 			ResolvedType owner;
@@ -1743,7 +1564,7 @@ bool haxe_call_hint(const String &p_code, const String &p_path, String &r_hint) 
 	return true;
 }
 
-} // namespace
+} //namespace
 
 String haxe_resolve_member_type(const Vector<String> &p_path, const String &p_script_path) {
 	if (p_path.is_empty()) {
@@ -1779,9 +1600,6 @@ Error haxe_complete_code(const String &p_code, const String &p_path, Object *p_o
 		return ERR_UNAVAILABLE;
 	}
 
-	/* A call hint is independent of the completion list: the caret may be
-	 * inside an argument list, where neither member access nor a prefix
-	 * applies. */
 	String call_hint;
 	if (haxe_call_hint(p_code, p_path, call_hint)) {
 		r_call_hint = call_hint;
@@ -1798,26 +1616,14 @@ Error haxe_complete_code(const String &p_code, const String &p_path, Object *p_o
 		bool is_static = false;
 		ResolvedType owner = resolve_receiver(context, p_path, locals, is_static);
 		if (owner.valid) {
-			/* A class reference (`godot.Object.`, `MyClass.`) only gets the
-			 * members Haxe allows there: static members, constants and enum
-			 * values. Instance members, including engine methods such as
-			 * `call()` or `callv()`, only make sense after an instance. */
 			add_member_options(context, owner, is_static, !is_static, r_options);
 		} else {
-			/* The receiver may be a package path rather than a type
-			 * (`mygame.entities.`). In Haxe a package is not a value, so
-			 * nothing classifies as a receiver, but the user is still naming
-			 * the next step of a qualified type: offer the sub-packages and
-			 * types the path contains, exactly as an import line does. A
-			 * receiver that names no package (`someVariable.`) offers
-			 * nothing, so a typo never drowns the list in unrelated names. */
 			CompletionContext package_context = context;
 			package_context.import_position = true;
 			package_context.import_prefix = join_receiver(context.receiver, context.receiver.size());
 			add_import_options(package_context, r_options);
 		}
 		if (r_options->is_empty()) {
-			// Unknown receiver: offering the class list would be wrong.
 			return OK;
 		}
 		r_force = true;
@@ -1852,7 +1658,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 	HaxeClassInfo script_info;
 	bool has_script = !p_path.is_empty() && HaxeProject::get_class_info(p_path, script_info) && script_info.valid;
 
-	// Members declared by the script being edited.
 	if (has_script) {
 		const HaxeMemberInfo *member = script_info.find_variable(p_symbol);
 		if (member != nullptr) {
@@ -1874,7 +1679,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		}
 	}
 
-	// A project class.
 	HaxeClassInfo project_class;
 	if (HaxeProject::get_class_info_by_name(p_symbol, project_class)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1884,7 +1688,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// A GDScript global class of the project.
 	HaxeClassInfo gdscript_class;
 	if (HaxeGDScriptLibrary::get_singleton()->get_type_info(p_symbol, gdscript_class)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1894,8 +1697,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// A bridge class (`GD`, `hxgodot.Native`, ...), which declares real
-	// members in the support files.
 	HaxeClassInfo bridge_class;
 	if (find_bridge_class(p_symbol, bridge_class)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1905,7 +1706,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// A Haxe standard library type.
 	HaxeClassInfo std_class;
 	if (HaxeStdLibrary::get_singleton()->get_type_info(p_symbol, std_class)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1915,7 +1715,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// An engine class, global enum constant or singleton.
 	HaxeApiIndex *index = HaxeApiIndex::get_singleton();
 	if (index->has_class(p_symbol)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1932,7 +1731,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// A type from an installed Haxe library.
 	HaxeClassInfo library_class;
 	if (HaxeLibraryIndex::get_singleton()->get_type_info(p_symbol, library_class)) {
 		r_result.type = ScriptLanguage::LOOKUP_RESULT_CLASS;
@@ -1942,14 +1740,11 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		return OK;
 	}
 
-	// A member reached through the receiver under the caret (`self.position.x`).
 	CompletionContext context;
 	if (analyze_code(p_code, context) && context.member_access) {
 		HashMap<String, String> locals;
 		bool is_static = false;
 		ResolvedType owner = resolve_receiver(context, p_path, locals, is_static);
-		// The caret is after the final dot, so the receiver stops at the
-		// previous segment and `p_symbol` is the member being looked up.
 		if (owner.valid) {
 			if (owner.project || owner.bridge || owner.std || owner.library || owner.gdscript) {
 				HaxeClassInfo info;
@@ -1982,7 +1777,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		}
 	}
 
-	// A member inherited from the engine base class of this script.
 	if (has_script) {
 		String base = HaxeProject::resolve_native_base(script_info);
 		if (!base.is_empty()) {
@@ -1997,7 +1791,6 @@ Error haxe_lookup_code(const String &p_code, const String &p_symbol, const Strin
 		}
 	}
 
-	// A local variable or parameter.
 	HashMap<String, String> locals;
 	collect_declared_types(analyze_code(p_code, context) ? context.text : p_code, locals);
 	if (locals.has(p_symbol)) {

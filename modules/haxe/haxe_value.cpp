@@ -604,7 +604,7 @@ Variant decode_value(Reader &p_reader) {
 	}
 }
 
-} // namespace
+} //namespace
 
 String hx_value_type_name(int p_type) {
 	static const char *names[HXG_TYPE_MAX] = {
@@ -648,8 +648,6 @@ void hx_value_encode_variant(const Variant &p_value, Vector<uint8_t> &r_blob, bo
 		case Variant::OBJECT: {
 			Object *object = p_value.operator Object *();
 			if (p_own_objects && object != nullptr && Object::cast_to<RefCounted>(object) != nullptr) {
-				// The receiver keeps the object alive with the handed over
-				// reference until its own wrapper owns it.
 				HaxeRuntime::pin_object(object);
 				put_u8(r_blob, HXG_OBJECT_PINNED);
 			} else {
@@ -1102,10 +1100,6 @@ void hx_value_from_variant(const Variant &p_value, HxValueHolder &r_holder, bool
 			r_holder.value.type = HXG_OBJECT;
 			r_holder.value.i = object ? (int64_t)object->get_instance_id() : 0;
 			if (p_own_objects && object != nullptr && Object::cast_to<RefCounted>(object) != nullptr) {
-				// A returned resource may be kept alive by the engine's
-				// Variant alone, which dies as soon as this callback returns.
-				// The library needs the object until its wrapper owns it, so
-				// one reference travels with the value.
 				HaxeRuntime::pin_object(object);
 				r_holder.value.owned = 1;
 			}
@@ -1113,9 +1107,6 @@ void hx_value_from_variant(const Variant &p_value, HxValueHolder &r_holder, bool
 		case Variant::CALLABLE: {
 			Callable callable = p_value;
 			if (callable.is_custom()) {
-				// Custom callables (binds, Haxe closures, lambdas) cannot be
-				// described as object + method, so the runtime hands out a
-				// handle that the engine can invoke later.
 				r_holder.value.type = HXG_CALLABLE_HANDLE;
 				r_holder.value.i = HaxeRuntime::store_callable(callable);
 			} else if (callable.is_valid()) {
@@ -1171,9 +1162,6 @@ void hx_value_from_variant(const Variant &p_value, HxValueHolder &r_holder, bool
 			r_holder.value.i = (int64_t)value.get_id();
 		} break;
 		default:
-			// Composite and remaining built-in types travel as an encoded blob.
-			// The blob always contains the complete tagged encoding so both
-			// sides can share one decoder, including nested containers.
 			hx_value_encode_variant(p_value, r_holder.blob, p_own_objects);
 			if (r_holder.blob.size() > 0) {
 				r_holder.value.type = r_holder.blob[0];

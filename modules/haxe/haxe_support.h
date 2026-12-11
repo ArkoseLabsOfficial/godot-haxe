@@ -32,20 +32,10 @@
 
 #include "core/string/ustring.h"
 
-/* Haxe support files embedded in the engine binary.
- *
- * The generated bindings, the Haxe runtime classes and the native toolchain
- * glue are packed into the executable at build time (see haxe_builders.py).
- * They are extracted on demand into a per-user cache directory, so a Haxe
- * project works with nothing but the engine executable.
- */
 namespace HaxeSupport {
 
-/* Whether support files are embedded in this build. Does not extract. */
 bool is_available();
 
-/* The directory holding the extracted files, or an empty string when they
- * cannot be extracted. The first call performs the extraction. */
 String get_dir();
 
-} // namespace HaxeSupport
+} //namespace HaxeSupport

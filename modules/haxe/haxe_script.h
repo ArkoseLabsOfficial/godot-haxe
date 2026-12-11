@@ -42,13 +42,7 @@ class HaxeScript : public Script {
 	String native_base_type;
 	String load_error;
 	bool reloading = false;
-	/* Hash of the exported members the placeholders currently show. The
-	 * editor calls `update_exports()` on every debounced keystroke; comparing
-	 * this keeps an unrelated edit from walking the class chain and touching
-	 * every dependent's Inspector. */
 	String export_signature;
-	/* A script created from a template still carries the placeholder package;
-	 * `set_path()` replaces it with the package the chosen path implies. */
 	bool template_package_pending = false;
 
 	void _apply_template_package(const String &p_path);
@@ -75,14 +69,8 @@ public:
 	void set_source_code(const String &p_code) override;
 	String get_source_code() const override { return source_code; }
 	bool has_source_code() const override { return !source_code.is_empty(); }
-	/* Marks a freshly templated script so `set_path()` can insert the package
-	 * derived from the destination path. */
 	void set_template_package_pending(bool p_pending) { template_package_pending = p_pending; }
 	void update_exports() override;
-	/* Re-collects the exported members and refreshes the placeholder
-	 * instances (the Inspector's view), regardless of whether the signature
-	 * changed. A subclass uses this when a base class edit changed what it
-	 * inherits. */
 	void refresh_exported_members();
 
 	bool can_instantiate() const override;
@@ -118,19 +106,8 @@ public:
 	int get_member_line(const StringName &p_member) const override;
 	const Variant get_rpc_config() const override;
 
-	/* True when the script or one of its base classes (a project class or a
-	 * class an installed haxelib provides) declares `p_method`.
-	 *
-	 * The engine calls a lifecycle method such as `_ready` when *any* class in
-	 * the chain declares it, not only the script attached to the node: Godot's
-	 * `GDScriptInstance::has_method` walks the base script chain for exactly
-	 * this reason. `has_method()` stays own-only, as `GDScript::has_method`
-	 * does; the script instance answers the engine's queries with this. */
 	bool has_inherited_method(const StringName &p_method) const;
 
-	/* The methods of the script and of every base class it resolves through the
-	 * project/library chain, in chain order, mirroring
-	 * `GDScriptInstance::get_method_list`. */
 	void get_inherited_script_method_list(List<MethodInfo> *p_list) const;
 
 	const HaxeClassInfo &get_class_info() const { return class_info; }

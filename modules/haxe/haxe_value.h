@@ -36,25 +36,16 @@
 #include "core/templates/vector.h"
 #include "core/variant/variant.h"
 
-/* Owns the memory referenced by an HxValue. The value stays valid while the
- * holder is alive, which is exactly the lifetime required by the ABI. */
 struct HxValueHolder {
 	HxValue value = {};
 	CharString text;
 	Vector<uint8_t> blob;
 };
 
-/* Converts engine values to the ABI representation. `p_own_objects` hands one
- * owned reference for RefCounted objects to the receiver; it is set for values
- * the library keeps (return values), and left off when the sender's own
- * Variant keeps the object alive for the whole call (arguments). */
 void hx_value_from_variant(const Variant &p_value, HxValueHolder &r_holder, bool p_own_objects = false);
 void hx_value_encode_variant(const Variant &p_value, Vector<uint8_t> &r_blob, bool p_own_objects = false);
 
-/* Converts the ABI representation to engine values. Returns false when the
- * value is malformed or references a dead engine object. */
 bool hx_value_to_variant(const HxValue &p_value, Variant &r_value);
 bool hx_value_decode_variant(const uint8_t *p_data, int64_t p_size, int64_t &r_offset, Variant &r_value);
 
-/* Engine type names used by labels and error messages. */
 String hx_value_type_name(int p_type);

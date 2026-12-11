@@ -57,8 +57,6 @@
 
 namespace {
 
-// Return values handed to Haxe must outlive the host callback, because the
-// generated glue converts them after the callback returns.
 thread_local HxValueHolder return_holder;
 
 HxValueHolder &holder_for(const Variant &p_value) {
@@ -78,11 +76,8 @@ void *hx_library_symbol(void *p_handle, const char *p_name) {
 #endif
 }
 
-} // namespace
+} //namespace
 
-/* A Callable implemented by a method on a Haxe script instance. Created when
- * Haxe code hands a Callable to the engine (signal connections, timers,
- * Tween callbacks, ...). */
 class HaxeCallableCustom : public CallableCustom {
 public:
 	HaxeLibrary *library = nullptr;
@@ -164,8 +159,6 @@ public:
 	}
 };
 
-/* A Callable implemented by a Haxe closure. Created when Haxe code hands a
- * plain function to the engine (signal connections, timer callbacks, ...). */
 class HaxeClosureCallableCustom : public CallableCustom {
 public:
 	HaxeLibrary *library = nullptr;
@@ -245,9 +238,6 @@ public:
 
 namespace {
 
-/* Tracks which library is executing on the current thread. Nested engine
- * callbacks (Haxe calling an engine method that calls back into Haxe) are
- * supported through a stack. */
 thread_local Vector<HaxeLibrary *> t_library_stack;
 
 struct ActiveLibraryScope {
@@ -264,7 +254,7 @@ struct ActiveLibraryScope {
 	}
 };
 
-} // namespace
+} //namespace
 
 HaxeRuntime *HaxeRuntime::singleton = nullptr;
 
@@ -309,8 +299,6 @@ const String &HaxeRuntime::resolve_support_dir() const {
 
 	String exec_dir = OS::get_singleton()->get_executable_path().get_base_dir();
 	Vector<String> candidates;
-	// A directory next to the executable still wins: it lets a developer
-	// iterate on the support files without rebuilding the engine.
 	candidates.push_back(exec_dir.path_join("haxe"));
 #ifdef TOOLS_ENABLED
 	candidates.push_back(exec_dir.path_join("../modules/haxe/dist"));
@@ -323,9 +311,6 @@ const String &HaxeRuntime::resolve_support_dir() const {
 		}
 	}
 
-	// Only an exported game falls back to the files embedded in the binary;
-	// extracting them writes to the user data directory, so it is deferred
-	// until nothing else can serve the support directory.
 	String extracted = HaxeSupport::get_dir();
 	if (!extracted.is_empty() && DirAccess::dir_exists_absolute(extracted)) {
 		support_dir = extracted;
@@ -369,8 +354,6 @@ void HaxeRuntime::report_error(const String &p_message) {
 	ERR_PRINT(p_message);
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
-		// Editor level reporting is routed through the build/error UI by the
-		// caller; printing is the reliable fallback for headless runs.
 	}
 #endif
 }
@@ -403,16 +386,11 @@ HaxeLibrary *HaxeRuntime::load_library(const String &p_path, String &r_error) {
 		return nullptr;
 	}
 	libraries.push_back(library);
-	// Index 0 is the caller's reference; instances add their own.
 	library->add_reference();
 	return library;
 }
 
 void HaxeRuntime::unload_all() {
-	/* Libraries are intentionally kept alive: the embedded runtime cannot be
-	 * shut down safely, and Callable values may still point into them while
-	 * the engine tears down. Not deleting them also keeps those pointers
-	 * valid for the rest of the process. */
 	libraries.clear();
 	pinned_objects.clear();
 	pinned_refs.clear();
@@ -557,8 +535,6 @@ int HaxeRuntime::host_get_property(int64_t p_object, const char *p_name, HxValue
 		return 2;
 	}
 	StringName name = StringName(String::utf8(p_name));
-	// Probe through the property list first so unknown names do not spam the
-	// console with engine errors.
 	bool found = false;
 	List<PropertyInfo> properties;
 	object->get_property_list(&properties);
@@ -569,10 +545,6 @@ int HaxeRuntime::host_get_property(int64_t p_object, const char *p_name, HxValue
 		}
 	}
 	if (!found) {
-		// A script can answer a name that is not in the property list through
-		// its `_get` override: a GDScript `const` or `static var` lives only in
-		// the script's own tables. Ask it directly; `r_valid` reports whether
-		// the name was understood, so an unknown name is still a miss.
 		bool valid = false;
 		Variant value = object->get(name, &valid);
 		if (!valid) {
@@ -783,8 +755,6 @@ int HaxeRuntime::host_utility(const char *p_op, int64_t p_object, const char *p_
 		if (ClassDB::class_exists(name)) {
 			parent = ClassDB::get_parent_class(name);
 		} else if (ScriptServer::is_global_class(name)) {
-			// A GDScript class name: its Haxe stub extends the binding of the
-			// engine class the script ultimately derives from.
 			parent = ScriptServer::get_global_class_native_base(name);
 		}
 		HxValueHolder &holder = holder_for(parent);
@@ -792,10 +762,6 @@ int HaxeRuntime::host_utility(const char *p_op, int64_t p_object, const char *p_
 		return 0;
 	}
 	if (op == "script_class_name") {
-		// The `class_name` of the script attached to an object, or an empty
-		// string. The glue wraps a scripted object as its GDScript stub class
-		// (instead of the native engine class) so `get_node("x", MyClass)` and
-		// a returned instance are typed as `MyClass`.
 		if (r_ret == nullptr) {
 			return 2;
 		}
@@ -823,7 +789,6 @@ int HaxeRuntime::host_utility(const char *p_op, int64_t p_object, const char *p_
 	return 1;
 }
 
-/* Converts a HxValue argument list into engine Variants. */
 static bool hx_values_to_variants(const HxValue *p_args, int p_argc, Vector<Variant> &r_args, Vector<const Variant *> &r_ptrs) {
 	r_args.resize(p_argc);
 	r_ptrs.resize(p_argc);
@@ -881,8 +846,6 @@ int HaxeRuntime::host_variant_call_static(const char *p_type, const char *p_meth
 	Variant result;
 	StringName method = StringName(String::utf8(p_method));
 	if (type == Variant::NIL) {
-		/* The @GlobalScope utility functions (print, str, load, range, ...)
-		 * live in their own table rather than in the built-in method table. */
 		Variant::call_utility_function(method, &result, p_argc ? arg_ptrs.ptrw() : nullptr, p_argc, error);
 	} else {
 		Variant::call_static(type, method, p_argc ? arg_ptrs.ptrw() : nullptr, p_argc, result, error);
@@ -975,8 +938,6 @@ int HaxeRuntime::host_has_property(int64_t p_object, const char *p_name) {
 			return 1;
 		}
 	}
-	// A script `_get` can answer names outside the property list (a GDScript
-	// `const` or `static var`); mirror `host_get_property` so the two agree.
 	bool valid = false;
 	object->get(name, &valid);
 	return valid ? 1 : 0;
@@ -1076,12 +1037,6 @@ int HaxeRuntime::host_update_texture(int64_t p_texture, const void *p_pixels, in
 	if (expected <= 0 || p_size < expected) {
 		return 2;
 	}
-	// One native copy into the engine's array; the caller's buffer is only
-	// guaranteed for the duration of this call. The array itself is reused
-	// across frames: `Image::create_from_data` shares it rather than copying,
-	// so once the temporary `Image` is gone the buffer is private again and the
-	// next frame overwrites the same allocation instead of allocating (and
-	// freeing) a frame-sized buffer every time.
 	HaxeRuntime *runtime = get_singleton();
 	MutexLock lock(runtime->texture_upload_mutex);
 	PackedByteArray &data = runtime->texture_upload_buffer;
@@ -1109,8 +1064,6 @@ int HaxeRuntime::host_push_audio_frames(int64_t p_playback, const void *p_sample
 	PackedVector2Array frames;
 	frames.resize(p_frames);
 	for (int i = 0; i < p_frames; i++) {
-		// Interleaved signed 16 bit, normalized to [-1, 1]; a mono source is
-		// duplicated into both channels.
 		const int16_t left = samples[i * p_channels];
 		const int16_t right = p_channels > 1 ? samples[i * p_channels + 1] : left;
 		frames.write[i] = Vector2(left / 32768.0f, right / 32768.0f);
@@ -1138,9 +1091,6 @@ int64_t HaxeRuntime::host_file_open(const char *p_path, int64_t *r_size) {
 	if (p_path == nullptr) {
 		return 0;
 	}
-	// `FileAccess::open` resolves res://, user:// and absolute paths, and reads
-	// packed entries straight out of the PCK/APK, so this covers exported games
-	// without the library knowing anything about the file system.
 	Ref<FileAccess> file = FileAccess::open(String::utf8(p_path), FileAccess::READ);
 	if (file.is_null()) {
 		return 0;
@@ -1149,7 +1099,6 @@ int64_t HaxeRuntime::host_file_open(const char *p_path, int64_t *r_size) {
 	int64_t handle = 0;
 	{
 		MutexLock lock(runtime->file_handles_mutex);
-		// 0 always means "cannot open", so it is never handed out.
 		if (runtime->next_file_handle <= 0) {
 			runtime->next_file_handle = 1;
 		}
@@ -1178,8 +1127,6 @@ int64_t HaxeRuntime::host_file_read(int64_t p_handle, void *r_out, int64_t p_siz
 	if (file.is_null()) {
 		return -1;
 	}
-	// Reads straight into the caller's buffer, so a streaming decoder never
-	// needs a copy of the file beyond the chunk it asked for.
 	return (int64_t)file->get_buffer((uint8_t *)r_out, (uint64_t)p_size);
 }
 
@@ -1217,12 +1164,9 @@ Ref<HaxeAudioStream> HaxeRuntime::get_audio_handle(int64_t p_handle) {
 int64_t HaxeRuntime::host_audio_stream_open(double p_mix_rate, double p_buffer_len, double p_target_len) {
 	Ref<HaxeAudioStream> stream;
 	stream.instantiate();
-	// Configure before the handle is published, so a producer that starts
-	// writing as soon as it has the handle never sees a half sized ring.
 	stream->configure(p_mix_rate, p_buffer_len, p_target_len);
 	HaxeRuntime *runtime = get_singleton();
 	MutexLock lock(runtime->audio_handles_mutex);
-	// 0 always means "invalid", so it is never handed out.
 	if (runtime->next_audio_handle <= 0) {
 		runtime->next_audio_handle = 1;
 	}
@@ -1240,8 +1184,6 @@ int HaxeRuntime::host_audio_stream_attach(int64_t p_handle, int64_t p_player) {
 	if (player == nullptr) {
 		return 2;
 	}
-	// `set_stream` is a scene property, so the caller makes sure this runs on
-	// the main thread (the player is played from there too).
 	player->set_stream(stream);
 	return 0;
 }
@@ -1295,10 +1237,7 @@ void HaxeRuntime::host_audio_stream_close(int64_t p_handle) {
 	runtime->audio_handles.erase(p_handle);
 }
 
-/* ---- Library ----------------------------------------------------------- */
-
 HaxeLibrary::~HaxeLibrary() {
-	// The library handle intentionally stays open. See HaxeRuntime::unload_all.
 }
 
 void HaxeLibrary::release_reference() {
@@ -1313,10 +1252,6 @@ void HaxeLibrary::capture_error() {
 	last_stack_trace = String::utf8(fn_stack_trace ? fn_stack_trace() : "");
 }
 
-/* The `abi=<n>` line of the string `hxgodot_library_info()` returns. Reading it
- * turns a bare "incompatible host API version" into a message that names both
- * versions, so a stale library or a mismatched export template is obvious.
- * Empty for a library built before the field existed. */
 String HaxeRuntime::library_abi_from_info(const String &p_info) {
 	for (const String &line : p_info.split("\n")) {
 		if (line.begins_with("abi=")) {
@@ -1332,9 +1267,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 	library->references = 0;
 
 #ifdef WINDOWS_ENABLED
-	// `String::utf16()` is a `char16_t` string; `LPCWSTR` is `const wchar_t *`.
-	// The two are layout-compatible UTF-16 strings, and the engine's own
-	// Windows code casts for the same reason.
 	library->handle = (void *)LoadLibraryW((LPCWSTR)p_path.utf16().get_data());
 	if (library->handle == nullptr) {
 		r_error = vformat("Cannot load Haxe library '%s' (error %d).", p_path, (int)GetLastError());
@@ -1342,14 +1274,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 		return nullptr;
 	}
 #else
-	// The browser loads the exported game's dynamic libraries before the engine
-	// starts. The Haxe library is one of them, so by the time a Haxe script is
-	// loaded its entry points already live in the page's global symbol
-	// namespace. Opening it again with dlopen() is unnecessary and, with the
-	// threaded template, fatal: dlopen() makes the calling thread wait for
-	// every running worker to acknowledge the new module, and the engine's
-	// workers cannot answer while they wait for the main thread. Resolve the
-	// entry points from the namespace the module was merged into instead.
 #if defined(WEB_ENABLED) || defined(IOS_ENABLED)
 	library->handle = RTLD_DEFAULT;
 #else
@@ -1364,9 +1288,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 #endif
 
 #ifdef WEB_ENABLED
-	// A page that was exported without the Haxe library cannot resolve these
-	// symbols at all, and that is not a version mismatch, so report it
-	// differently from the check below.
 	if (hx_library_symbol(library->handle, "hxgodot_install") == nullptr) {
 		r_error = vformat("Haxe library '%s' is not loaded by this web page. Export the project from an editor build that has the Haxe module enabled so the library is listed among the page's dynamic libraries.", p_path);
 		memdelete(library);
@@ -1409,11 +1330,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 	ActiveLibraryScope scope(library);
 	if (library->fn_install(&api) != 0 || library->fn_start() != 0) {
 		library->capture_error();
-		// A failed install is usually a host API version mismatch. The engine
-		// only knows its own version, so the library's — which it reports from
-		// `hxgodot_library_info()` — is read back and named as well: the two
-		// together point at a stale library or an export template that was built
-		// from a different engine.
 		String detail;
 		if (library->fn_library_info != nullptr) {
 			const String library_abi = HaxeRuntime::library_abi_from_info(String::utf8(library->fn_library_info()));
@@ -1428,9 +1344,6 @@ HaxeLibrary *HaxeLibrary::load(const String &p_path, String &r_error) {
 
 	library->info = String::utf8(library->fn_library_info ? library->fn_library_info() : "");
 #ifdef WEB_ENABLED
-	// The module is fetched by the browser; it is not a file the engine's file
-	// system can stat, and the stamp is only used to detect that a library file
-	// changed on disk.
 	library->build_stamp = 0;
 #else
 	library->build_stamp = (uint64_t)FileAccess::get_modified_time(p_path);

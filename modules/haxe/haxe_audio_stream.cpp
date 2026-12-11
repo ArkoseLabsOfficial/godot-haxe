@@ -34,7 +34,6 @@
 
 namespace {
 
-/* A power of two at least as large as `p_v`, so the ring index is a mask. */
 int _next_power_of_two(int p_v) {
 	int v = 1;
 	while (v < p_v) {
@@ -43,11 +42,9 @@ int _next_power_of_two(int p_v) {
 	return v;
 }
 
-} // namespace
+} //namespace
 
 HaxeAudioStream::HaxeAudioStream() {
-	// Armed from the start: the queue is empty, so the consumer holds silence
-	// until the first backlog exists (and again after every flush).
 	warming.set(1);
 	_resize_ring();
 }
@@ -79,13 +76,8 @@ void HaxeAudioStream::_resize_ring() {
 		ring.write[i] = AudioFrame(0.0f, 0.0f);
 	}
 
-	/* Keep the backlog below a quarter of the ring and above a reasonable
-	 * minimum, so a target larger than the ring (or a ring too small to hold
-	 * it) cannot make the consumer wait for frames that can never queue up. */
 	target_frames = CLAMP(target_frames, 256, capacity / 4);
 
-	/* Only a read-ahead that does not fit the ring ever reaches here; see the
-	 * header. */
 	high_water_frames = capacity - capacity / 8;
 }
 
@@ -110,15 +102,11 @@ int HaxeAudioStream::write_frames(const int16_t *p_samples, int p_frames, int p_
 	AudioFrame *dst = ring.ptrw();
 
 	for (int i = 0; i < take; i++) {
-		// Interleaved signed 16 bit, normalized to [-1, 1]; a mono source is
-		// duplicated into both channels.
 		const int16_t left = p_samples[(size_t)i * p_channels];
 		const int16_t right = p_channels > 1 ? p_samples[(size_t)i * p_channels + 1] : left;
 		dst[(write + (uint64_t)i) & ring_mask] = AudioFrame(left / 32768.0f, right / 32768.0f);
 	}
 
-	// The samples are written before the count is published, so the consumer
-	// can never observe a frame that has not been filled in yet.
 	write_frame.set(write + (uint64_t)take);
 
 	if (take < p_frames) {
@@ -143,8 +131,6 @@ int HaxeAudioStream::pull_frames(AudioFrame *p_buffer, int p_frames) {
 	uint64_t read = read_frame.get();
 
 	if (read > write) {
-		// Only reachable if the stream was reset behind the consumer's back;
-		// resynchronise instead of reading forever.
 		read = write;
 		read_frame.set(read);
 	}
@@ -152,9 +138,6 @@ int HaxeAudioStream::pull_frames(AudioFrame *p_buffer, int p_frames) {
 	uint64_t used = write - read;
 
 	if (used > (uint64_t)high_water_frames) {
-		// The read-ahead does not fit the ring, so the sound would trail the
-		// picture for good. Skip the oldest frames instead; this is a last
-		// resort and does not run for a read-ahead the ring can hold.
 		const uint64_t trim = used - (uint64_t)target_frames;
 		read += trim;
 		used -= trim;
@@ -164,8 +147,6 @@ int HaxeAudioStream::pull_frames(AudioFrame *p_buffer, int p_frames) {
 
 	if (warming.get() != 0) {
 		if (used < (uint64_t)target_frames) {
-			// Hold silence until a small backlog exists, so playback does not
-			// start by immediately underrunning on every decoder burst.
 			for (int i = 0; i < p_frames; i++) {
 				p_buffer[i] = AudioFrame(0.0f, 0.0f);
 			}
@@ -195,9 +176,6 @@ int HaxeAudioStream::pull_frames(AudioFrame *p_buffer, int p_frames) {
 }
 
 void HaxeAudioStream::reset_queue() {
-	// The producer may publish a frame between these two reads; the consumer
-	// then keeps at most that one, which is harmless. Discarding it exactly
-	// would need the producer to stop, which would stall a decoder thread.
 	read_frame.set(write_frame.get());
 	warming.set(1);
 }
@@ -221,8 +199,6 @@ bool HaxeAudioStream::is_monophonic() const {
 	return true;
 }
 
-/* --------------------------------------------------------------- playback -- */
-
 HaxeAudioStreamPlayback::HaxeAudioStreamPlayback() {
 }
 
@@ -232,9 +208,6 @@ int HaxeAudioStreamPlayback::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 	}
 
 	if (!active || stream.is_null()) {
-		// A short count tells the audio server the stream is over, so silence
-		// for an inactive playback is reported as no frames at all, exactly
-		// like `AudioStreamGeneratorPlayback`.
 		return 0;
 	}
 
@@ -275,6 +248,4 @@ double HaxeAudioStreamPlayback::get_playback_position() const {
 }
 
 void HaxeAudioStreamPlayback::seek(double p_time) {
-	// The queue belongs to the decoder's position, not to this playback; the
-	// producer resets it through `reset_queue` when the decoder seeks.
 }

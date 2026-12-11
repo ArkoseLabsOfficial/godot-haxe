@@ -95,7 +95,6 @@ HaxeLibrariesPanel::HaxeLibrariesPanel() {
 	form->add_child(skip_dependencies);
 	root->add_child(form);
 
-	// Installing from a Git repository: `haxelib git <name> <url> [branch]`.
 	HBoxContainer *git_form = memnew(HBoxContainer);
 	url_edit = memnew(LineEdit);
 	url_edit->set_placeholder(TTR("Git URL (https://… or user/repo)"));
@@ -115,9 +114,6 @@ HaxeLibrariesPanel::HaxeLibrariesPanel() {
 	Label *version_label = memnew(Label);
 	version_label->set_text(TTR("Version:"));
 	actions->add_child(version_label);
-	// The versions the selected library can switch to. They are read from the
-	// project repository (what is already unpacked) and from `haxelib info`
-	// (what is released and can be downloaded), so no version has to be typed.
 	version_option = memnew(OptionButton);
 	version_option->set_tooltip_text(TTR("Versions of the selected library. Choosing one downloads it if needed and makes it the active version."));
 	version_option->set_custom_minimum_size(Size2(140, 0));
@@ -139,10 +135,6 @@ HaxeLibrariesPanel::HaxeLibrariesPanel() {
 	refresh_button->set_text(TTR("Refresh"));
 	refresh_button->connect("pressed", callable_mp(this, &HaxeLibrariesPanel::_refresh));
 	actions->add_child(refresh_button);
-	// Opens a library source in the script editor like any other script: the
-	// file is shown, edited and saved in place. This is how a `@:globalClass`
-	// class the editor attaches by name (`hxvlc.godot.Video`) can be inspected
-	// and adjusted from inside the project.
 	open_source_button = memnew(Button);
 	open_source_button->set_text(TTR("Browse Source..."));
 	open_source_button->set_tooltip_text(TTR("Open a Haxe source file of the selected library in the script editor. Saving writes it back to the library."));
@@ -160,16 +152,12 @@ HaxeLibrariesPanel::HaxeLibrariesPanel() {
 	status->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	root->add_child(status);
 
-	// haxelib reports progress on a single rewritten line, so it has to be
-	// read often enough for the bar to follow the download.
 	poll_timer = memnew(Timer);
 	poll_timer->set_wait_time(0.15);
 	poll_timer->set_autostart(false);
 	poll_timer->connect("timeout", callable_mp(this, &HaxeLibrariesPanel::_poll_operation));
 	add_child(poll_timer);
 
-	// The picker for "Browse Source...". It starts in the selected library's
-	// class path and only lists Haxe sources.
 	source_dialog = memnew(FileDialog);
 	source_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
 	source_dialog->set_access(FileDialog::ACCESS_FILESYSTEM);
@@ -208,14 +196,8 @@ void HaxeLibrariesPanel::_set_status(const String &p_text) {
 }
 
 void HaxeLibrariesPanel::_refresh() {
-	// Completion reads the installed libraries from its own index; the manager
-	// is where libraries change, so it invalidates that index every time it
-	// re-reads the repository. That also covers a refresh triggered by hand
-	// after a library was unpacked into `haxelib/` outside the editor.
 	HaxeLibraryIndex::get_singleton()->invalidate();
 
-	// Keep the selected library across a refresh (an operation finishes with
-	// one), so the version list does not collapse to nothing every time.
 	String selected_name;
 	const int previous = _selected_index();
 	if (previous >= 0 && previous < libraries.size()) {
@@ -226,10 +208,6 @@ void HaxeLibrariesPanel::_refresh() {
 	tree->clear();
 	tree->create_item();
 
-	// Show every library actually installed in the project repository. The
-	// build resolves dependencies from haxe.json, but the manager should list
-	// what is on disk: a library that was installed or unpacked by hand must
-	// not be invisible just because haxe.json does not mention it.
 	HaxeBuild::list_installed_libraries(libraries);
 
 	for (int i = 0; i < libraries.size(); i++) {
@@ -246,13 +224,9 @@ void HaxeLibrariesPanel::_refresh() {
 	}
 	_on_selection_changed();
 	if (process == nullptr) {
-		// Do not overwrite the progress message of a running operation.
 		_set_status(vformat(TTR("%d librar%s installed."), libraries.size(), libraries.size() == 1 ? "y" : "ies"));
 	}
 
-	// Installing, removing or switching a library changes which
-	// `@:globalClass` library classes exist, so the registered set (and the
-	// "Create Node" dialog) is refreshed here.
 	HaxeProject::sync_library_global_classes();
 }
 
@@ -272,14 +246,9 @@ void HaxeLibrariesPanel::_on_selection_changed() {
 	remove_button->set_disabled(busy || !project_library);
 	switch_version_button->set_disabled(busy || !project_library);
 	version_option->set_disabled(busy || !project_library);
-	// Reading a source is safe for a global library too, so only a missing
-	// selection disables it.
 	open_source_button->set_disabled(index < 0);
 
 	if (index >= 0 && index < libraries.size()) {
-		// Read the released versions of the newly selected library. The query
-		// runs in the background; the list shows the on-disk versions until it
-		// answers.
 		if (libraries[index].name != info_query_name) {
 			_start_info_query(libraries[index].name);
 		}
@@ -369,9 +338,6 @@ void HaxeLibrariesPanel::_refresh_open_text_times() {
 	if (script_editor == nullptr) {
 		return;
 	}
-	// An unsaved `haxe.json` tab is left alone on purpose: there the reload
-	// prompt is wanted, so the user decides whether the hand edits or the
-	// manifest the panel just wrote should win.
 	String manifest = ProjectSettings::get_singleton()->localize_path(HaxeProject::get_manifest_path());
 	if (script_editor->get_unsaved_files().has(manifest)) {
 		return;
@@ -452,7 +418,6 @@ void HaxeLibrariesPanel::_start_operation(Operation p_operation, const String &p
 		operation = OPERATION_NONE;
 		return;
 	}
-	// A download has a percentage, everything else is a short command.
 	progress->set_indeterminate(true);
 	progress->set_value(0);
 	_set_busy(true);
@@ -471,9 +436,6 @@ void HaxeLibrariesPanel::_poll_operation() {
 		}
 	}
 	_poll_info();
-	// The timer serves both the library operation and the background version
-	// query, so it only stops once neither is running. `_set_busy(false)` (from
-	// `_finish_operation`) stops it, hence the restart here.
 	if (process != nullptr || info_process != nullptr) {
 		poll_timer->start();
 	} else {
@@ -506,8 +468,6 @@ void HaxeLibrariesPanel::_finish_operation() {
 			error = HaxeBuild::record_installed_library(name, operation_version, output);
 			break;
 		case OPERATION_GIT:
-			// A Git checkout is the library's active version; record it with an
-			// empty version so the build resolves the checkout, not a stale pin.
 			error = HaxeBuild::record_installed_library(name, String(), output, true);
 			break;
 		case OPERATION_SET_VERSION:
@@ -525,10 +485,6 @@ void HaxeLibrariesPanel::_finish_operation() {
 	}
 
 	if (finished == OPERATION_INSTALL || finished == OPERATION_GIT || finished == OPERATION_SET_VERSION || finished == OPERATION_REMOVE) {
-		// Those operations can rewrite `haxe.json`. It is a JSON file, so the
-		// script editor opens it as a plain text tab; without refreshing the
-		// recorded time the editor reported it as changed on disk the next time
-		// the window regained focus.
 		_refresh_open_text_times();
 	}
 
@@ -554,9 +510,6 @@ void HaxeLibrariesPanel::_finish_operation() {
 			break;
 	}
 
-	// A version switch, an update or a Git checkout replaces the library
-	// sources on disk. If one of them was open, the same file is brought back
-	// from the new sources, so the editor tab follows the active version.
 	if (finished == OPERATION_SET_VERSION || finished == OPERATION_UPDATE || finished == OPERATION_GIT) {
 		_reopen_source_after_switch(name);
 	}
@@ -622,8 +575,6 @@ void HaxeLibrariesPanel::_remove() {
 	_start_operation(OPERATION_REMOVE, libraries[index].name, String());
 }
 
-/* The directory a library's sources live in: its declared class path when the
- * manifest has one, otherwise the installed package directory. */
 static String _library_source_root(const HaxeBuild::Library &p_library) {
 	return p_library.class_path.is_empty() ? p_library.path : p_library.class_path;
 }
@@ -640,8 +591,6 @@ void HaxeLibrariesPanel::_open_source() {
 		_set_status(vformat(TTR("The sources of %s are not on disk (%s)."), library.name, root));
 		return;
 	}
-	// Remember what is about to be opened so a version switch can bring the
-	// same file back from the newly selected version.
 	opened_source_library = library.name;
 	opened_source_relative = String();
 	source_dialog->set_title(vformat(TTR("Open a source of %s"), library.name));
@@ -657,12 +606,8 @@ void HaxeLibrariesPanel::_on_source_selected(const String &p_path) {
 	if (script_editor == nullptr) {
 		return;
 	}
-	// The `.hx` loader builds an `HaxeScript`, so the file opens in the script
-	// editor as a normal script and saving writes it back through the saver.
 	script_editor->open_file(path);
 
-	// Record the path relative to the library root, so it survives the class
-	// path changing under a different version.
 	int index = _selected_index();
 	if (index >= 0 && index < libraries.size()) {
 		const HaxeBuild::Library &library = libraries[index];
@@ -689,8 +634,6 @@ void HaxeLibrariesPanel::_reopen_source_after_switch(const String &p_library) {
 		const String root = _library_source_root(library);
 		const String path = root.path_join(opened_source_relative);
 		if (!FileAccess::exists(path)) {
-			// The new version does not ship that file; leave the editor alone
-			// instead of opening a stale or missing tab.
 			_set_status(vformat(TTR("%s has no %s after the switch."), p_library, opened_source_relative));
 			return;
 		}

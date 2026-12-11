@@ -38,17 +38,12 @@
 
 HaxeStdLibrary *HaxeStdLibrary::singleton = nullptr;
 
-/* Directories under the standard library root that hold another target's
- * replacement of the base classes. The project builds for cpp, so those are
- * ignored here; `cpp/_std` is indexed explicitly, on top of the base. */
 static const char *TARGET_DIRS[] = {
 	"cpp", "cs", "flash", "hl", "java", "js", "jvm", "lua", "neko", "php",
 	"python", "eval", "_std",
 	nullptr
 };
 
-/* `StdTypes.hx` declares the core types and is never named after one of them,
- * so its types are recorded under their real names. */
 static const char *CORE_TYPES[] = {
 	"Void", "Float", "Int", "Single", "Null", "Bool", "Dynamic",
 	"Iterator", "Iterable", "KeyValueIterator", "KeyValueIterable", "ArrayAccess",
@@ -70,8 +65,6 @@ static bool is_skipped_directory(const String &p_name, bool p_top_level) {
 	return false;
 }
 
-/* A PATH lookup for the compiler, so a standard library installed next to a
- * non-standard `haxe` can still be found. */
 static String find_haxe_on_path() {
 	String path = OS::get_singleton()->get_environment("PATH");
 	for (const String &dir : path.split(":")) {
@@ -138,8 +131,6 @@ void HaxeStdLibrary::index() {
 		return;
 	}
 
-	/* The base classpath, plus the cpp target's replacements. `cpp/_std` is
-	 * added after the base so its entries win. */
 	auto add_tree = [&](const String &p_root) {
 		Vector<String> pending;
 		pending.push_back(String());
@@ -160,7 +151,6 @@ void HaxeStdLibrary::index() {
 				String rel_file = rel.is_empty() ? file : rel.path_join(file);
 				String fq = rel_file.substr(0, rel_file.length() - 3).replace("/", ".");
 				if (fq == "StdTypes") {
-					// Named for the file, not for a type: handled below.
 					continue;
 				}
 				add_type(fq, dir.path_join(file), !rel_file.contains("/"));
@@ -174,7 +164,6 @@ void HaxeStdLibrary::index() {
 		add_tree(cpp_std);
 	}
 
-	// The core types live together in `StdTypes.hx`.
 	String core_path = std_dir.path_join("StdTypes.hx");
 	if (FileAccess::exists(core_path)) {
 		for (int i = 0; CORE_TYPES[i] != nullptr; i++) {
@@ -195,7 +184,6 @@ void HaxeStdLibrary::add_type(const String &p_fq_name, const String &p_path, boo
 	if (is_new) {
 		type_names.push_back(p_fq_name);
 	}
-	// Record every ancestor package so `import` completion can walk them.
 	String package = p_fq_name;
 	int separator = package.rfind(".");
 	while (separator > 0) {

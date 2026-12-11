@@ -61,74 +61,48 @@ extern "C" void __hxcpp_lib_main();
 
 namespace {
 
-/* ---------------------------------------------------------------- state -- */
-
 HxHostApi g_host = {};
 bool g_booted = false;
 std::string g_last_error;
 std::string g_last_trace;
 
-std::mutex g_state_mutex; /* guards the maps below */
+std::mutex g_state_mutex;
 std::mutex g_closure_mutex;
 
 struct Instance {
 	Dynamic value;
-	hx::Object *root = nullptr; /* GC root, keeps the Haxe object alive */
+	hx::Object *root = nullptr;
 };
 
 std::unordered_map<int64_t, Instance> g_instances;
 
 struct ClosureEntry {
 	Dynamic fn;
-	hx::Object *root = nullptr; /* GC root, keeps the closure alive */
+	hx::Object *root = nullptr;
 	int refs = 0;
 };
 
 std::unordered_map<int64_t, ClosureEntry> g_closures;
 int64_t g_next_closure = 1;
 
-/* Resources whose release has to happen outside a GC finalizer. Finalizers
- * only queue ids; the queues are drained at the start of every exported and
- * Haxe-callable entry point. */
 thread_local std::vector<int64_t> t_release_closures;
 thread_local std::vector<int64_t> t_free_callables;
 thread_local std::vector<int64_t> t_unpin_objects;
 
-/* Set while hxgodot_create() runs a Haxe constructor for a script instance:
- * the engine object already exists, so generated `new()` must not create
- * another one. The id and class of the object under construction are kept so
- * the generated `super()` chain can bind the existing node to the wrapper
- * before the constructor body runs; a constructor is allowed to call engine
- * methods (`centered = false`, ...) on `this`. */
 thread_local bool t_creating_script_instance = false;
 thread_local int64_t t_script_object_id = 0;
 thread_local void *t_script_class = nullptr;
 
-/* hxcpp finds the Haxe objects that are still in use by conservatively
- * scanning the native stack, from the current stack pointer up to the "top of
- * stack" frame it recorded when the runtime booted. That frame belongs to the
- * startup call into the library and is long gone by the time the engine calls
- * back into Haxe, so a collection triggered from an engine entry point could
- * scan an empty range and free objects that are still live on the stack.
- * Constructing this at the top of every entry point re-registers the current
- * frame; hxcpp keeps the highest frame it has seen, so the scan always covers
- * the running code. */
 struct StackTopScope {
 	int marker = 0;
 	StackTopScope() { hx::SetTopOfStack(&marker, false); }
 };
 
-/* Maps a wrapper object to the native resource it owns. Finalizers must not
- * allocate or read GC strings, so ownership is tracked here instead of in
- * Haxe fields. */
 std::mutex g_owner_mutex;
 std::unordered_map<hx::Object *, int64_t> g_closure_owners;
 std::unordered_map<hx::Object *, int64_t> g_handle_owners;
 std::unordered_map<hx::Object *, int64_t> g_pin_owners;
 
-/* Return values point into this arena. The engine consumes a returned HxValue
- * immediately and then calls hxgodot_release_return(), which drops the
- * memory. */
 struct Arena {
 	std::deque<std::string> strings;
 	std::deque<std::vector<uint8_t>> blobs;
@@ -182,8 +156,6 @@ void capture_exception(Dynamic &p_exception) {
 	}
 #endif
 }
-
-/* --------------------------------------------------------------- values -- */
 
 void put_u8(std::vector<uint8_t> &r_blob, uint8_t p_value) {
 	r_blob.push_back(p_value);
@@ -279,8 +251,6 @@ struct Reader {
 	}
 };
 
-/* -------------------------------------------------------- class helpers -- */
-
 std::unordered_map<std::string, hx::Class> g_class_cache;
 std::unordered_map<void *, int> g_kind_cache;
 std::unordered_map<void *, bool> g_object_class_cache;
@@ -314,9 +284,6 @@ String parent_class_name(const std::string &p_name) {
 	return value.s ? String::create(value.s) : String();
 }
 
-/* Resolves the Haxe wrapper for a native class name, walking up the engine
- * hierarchy until a generated binding exists. Editor-only classes are not
- * part of exported games, so the fallback matters. */
 hx::Class resolve_object_wrapper(const char *p_class) {
 	std::string key(p_class);
 	{
@@ -332,8 +299,6 @@ hx::Class resolve_object_wrapper(const char *p_class) {
 	while (!current.empty() && guard++ < 128) {
 		result = hx::Class_obj::Resolve(String("godot.") + String(current.c_str()));
 		if (result.mPtr == nullptr) {
-			// A GDScript stub (`class Hud extends godot.Node2D`) lives in the
-			// top level package, next to the project's own classes.
 			result = hx::Class_obj::Resolve(String(current.c_str()));
 		}
 		if (result.mPtr != nullptr) {
@@ -490,16 +455,10 @@ bool is_godot_object(hx::Object *p_object) {
 	return result;
 }
 
-/* --------------------------------------------------------- field access -- */
-
 Dynamic field_of(const Dynamic &p_object, const char *p_name) {
 	if (p_object.mPtr == nullptr) {
 		return null();
 	}
-	// hxcpp only answers property accessors (`var x(get, never)`, ...) when
-	// the caller asserts it wants the accessor; with `paccDynamic` it returns
-	// null for them. Ordinary fields ignore the mode, so asking for
-	// `paccAlways` works for both and needs a single lookup.
 	return p_object.mPtr->__Field(String(p_name), HX_PROP_ALWAYS);
 }
 
@@ -513,10 +472,6 @@ int64_t integer_of(const Dynamic &p_object, const char *p_name) {
 	return value.mPtr ? (int64_t)value->__ToInt() : 0;
 }
 
-/* Value types expose their components as Haxe properties (so that a write can
- * be stored back into the object the value was read from). hxcpp only calls a
- * property setter with `paccAlways`, hence the mode here: with `paccDynamic`
- * the write would be silently dropped. Ordinary fields ignore the mode. */
 void set_number(const Dynamic &p_object, const char *p_name, double p_value) {
 	if (p_object.mPtr == nullptr) {
 		return;
@@ -538,9 +493,6 @@ void set_object(const Dynamic &p_object, const char *p_name, const Dynamic &p_va
 	p_object.mPtr->__SetField(String(p_name), hx::Val(p_value), HX_PROP_ALWAYS);
 }
 
-/* Whether a wrapper class declares the `Vector2`-style value binding that
- * `make_builtin` has to clear after `ConstructEmpty`. The answer is a property
- * of the class, so it is resolved once and cached next to the class. */
 bool class_has_value_binding(hx::Class p_class) {
 	const std::string key = std::string(p_class->mName.utf8_str());
 	{
@@ -565,7 +517,6 @@ bool class_has_value_binding(hx::Class p_class) {
 		if (found) {
 			break;
 		}
-		// A root class points at itself, so the walk has to notice the loop.
 		hx::Class parent = current->mSuper != nullptr ? *current->mSuper : hx::Class();
 		if (parent.mPtr == current.mPtr) {
 			break;
@@ -593,13 +544,6 @@ Dynamic make_builtin(const char *p_class) {
 		return null();
 	}
 	Dynamic value = cls->ConstructEmpty();
-	// `ConstructEmpty` skips the Haxe constructor, so every field keeps
-	// whatever the collector left in the memory block. That is fine for the
-	// fields the caller initializes right after, but the value binding is a
-	// pointer: a stale one would be followed on the first component write.
-	// Only the value-type wrappers declare `__hxowner`/`__hxproperty`; a packed
-	// array, a `Dictionary` or a `RID` has no such member, and `__SetField`
-	// throws `Invalid field:` for one a class does not declare.
 	if (class_has_value_binding(cls)) {
 		value.mPtr->__SetField(String("__hxowner"), null(), HX_PROP_DYNAMIC);
 		value.mPtr->__SetField(String("__hxproperty"), null(), HX_PROP_DYNAMIC);
@@ -613,8 +557,6 @@ int64_t parse_object_id(const Dynamic &p_value) {
 	}
 	return (int64_t)strtoll(p_value.mPtr->toString().utf8_str(), nullptr, 10);
 }
-
-/* --------------------------------------------------- closure bookkeeping -- */
 
 void release_closure_now(int64_t p_id) {
 	std::lock_guard<std::mutex> lock(g_closure_mutex);
@@ -635,14 +577,6 @@ int64_t create_closure(Dynamic p_function, bool p_haxe_owned) {
 	ClosureEntry entry;
 	entry.fn = p_function;
 	entry.refs = p_haxe_owned ? 1 : 0;
-	/* A closure the engine holds (a `Callable` handed to a signal, a timer or a
-	 * deferred call) lives only in this C++ table: nothing on the Haxe side
-	 * references it, so without a GC root hxcpp would free it and the engine
-	 * would later call `__Run` on a dangling pointer. `Instance` is rooted the
-	 * same way. The root address lives inside the map entry and the collector
-	 * reads it on every collection, so it has to stay valid until
-	 * `GCRemoveRoot` (std::unordered_map keeps element addresses stable across
-	 * rehashes). */
 	ClosureEntry &record = g_closures[id] = entry;
 	record.root = p_function.mPtr;
 	hx::GCAddRoot(&record.root);
@@ -741,8 +675,6 @@ void attach_pin_owner(Dynamic p_wrapper, int64_t p_object) {
 	}
 	_hx_set_finalizer(p_wrapper, object_finalizer);
 }
-
-/* ------------------------------------------------------------ encoding -- */
 
 void encode_value(Dynamic p_value, std::vector<uint8_t> &r_blob);
 
@@ -1116,8 +1048,6 @@ void encode_value(Dynamic p_value, std::vector<uint8_t> &r_blob) {
 	}
 }
 
-/* Converts a Haxe value to the engine-facing representation. Fixed size values
- * are inlined; everything else points into the return arena. */
 HxValue to_abi(Dynamic p_value, Arena &r_arena) {
 	HxValue value;
 	memset(&value, 0, sizeof(value));
@@ -1298,23 +1228,12 @@ HxValue to_abi(Dynamic p_value, Arena &r_arena) {
 	return value;
 }
 
-/* ------------------------------------------------------------ decoding -- */
-
-/* Drops a reference the sender handed over with a value that no wrapper took
- * over, so a value the library could not convert does not pin the object for
- * the rest of the run. */
 void release_handed_reference(int64_t p_object, bool p_take_reference) {
 	if (p_take_reference && p_object != 0 && g_host.unref_object != nullptr) {
 		g_host.unref_object(p_object);
 	}
 }
 
-/* Wraps an engine object in its generated Haxe class.
- *
- * `p_take_reference` says that the sender already handed over one owned
- * reference for the object (the `owned` flag); it is moved to the wrapper so
- * that losing the wrapper releases the object. Without it the wrapper takes a
- * reference of its own, which is what objects the library created need. */
 Dynamic wrap_engine_object(int64_t p_object, bool p_pin, bool p_take_reference) {
 	if (p_object == 0) {
 		return null();
@@ -1324,10 +1243,6 @@ Dynamic wrap_engine_object(int64_t p_object, bool p_pin, bool p_take_reference) 
 		release_handed_reference(p_object, p_take_reference);
 		return null();
 	}
-	/* A GDScript class instance is a plain engine object with a script
-	 * attached. When the script has a `class_name`, wrap the object as the
-	 * stub class generated for it, so `get_node("x", MyClass)` and instances
-	 * returned from a call are typed as `MyClass` and expose its members. */
 	char script_name[512] = {};
 	if (g_host.utility != nullptr) {
 		HxValue name_value = {};
@@ -1608,11 +1523,6 @@ Dynamic decode_container(Reader &p_reader, int p_kind) {
 	for (uint32_t i = 0; i < count; i++) {
 		switch (p_kind) {
 			case HXG_PACKED_BYTE_ARRAY: {
-				// A byte array travels one byte per element (the engine's
-				// `hx_value_encode_variant` writes it compactly, exactly like
-				// this side's `encode_container`), so reading a full `u64`
-				// here would desynchronise the whole stream and hand back
-				// shifted garbage.
 				uint8_t value = 0;
 				p_reader.read_u8(value);
 				data->push(Dynamic((int)value));
@@ -1862,7 +1772,6 @@ Dynamic from_abi(const HxValue &p_value) {
 	}
 }
 
-/* Builds the HxValue list for a host call. */
 struct ArgumentList {
 	std::vector<HxValue> values;
 	Arena arena;
@@ -1876,12 +1785,8 @@ struct ArgumentList {
 	}
 };
 
-/* Turns a host status code into a visible diagnostic. Bindings ignore return
- * values, so failures must never stay silent. */
 void report_status(const char *p_operation, const char *p_name, int p_status) {
 	if (p_status == 0 || p_status == 1) {
-		/* 1 means "no such member"; generated bindings and Haxe code can
-		 * legitimately probe for optional members. */
 		return;
 	}
 	if (g_host.log == nullptr) {
@@ -1917,8 +1822,6 @@ int call_host(int (*p_function)(int64_t, const char *, const HxValue *, int, HxV
 	return 0;
 }
 
-/* Creates an engine object and returns its instance id as text. The caller
- * binds the returned id to the Haxe wrapper with hxgodot_haxe_bind_wrapper(). */
 String create_engine_object(const String &p_class) {
 	if (g_host.create_object == nullptr) {
 		return String();
@@ -1945,9 +1848,7 @@ void bind_object_wrapper(Dynamic p_wrapper, int64_t p_object) {
 	}
 }
 
-} // namespace
-
-/* --------------------------------------------------------------- exports -- */
+} //namespace
 
 extern "C" HXGODOT_EXPORT int hxgodot_install(const HxHostApi *p_api) {
 	if (p_api == nullptr || p_api->version != HXGODOT_ABI_VERSION) {
@@ -1963,10 +1864,6 @@ extern "C" HXGODOT_EXPORT int hxgodot_start(void) {
 		return 0;
 	}
 	try {
-		/* hxcpp canonical shared library entry point: sets up the GC and the
-		 * stack context, boots the runtime and registers every generated
-		 * class. Calling hx::Boot() directly crashes because the GC has not
-		 * been initialized yet. */
 		__hxcpp_lib_main();
 		g_booted = true;
 		return 0;
@@ -2024,9 +1921,6 @@ extern "C" HXGODOT_EXPORT int hxgodot_create(int64_t p_object_id, const char *p_
 			return -1;
 		}
 		Array<Dynamic> arguments = Array_obj<Dynamic>::__new();
-		/* Save and restore instead of clearing: writing the field of a script
-		 * instance can create another one (a Haxe constructor that attaches a
-		 * script), and the outer construction must resume with its own id. */
 		struct CreationFlag {
 			int64_t previous_id;
 			void *previous_class;
@@ -2049,10 +1943,6 @@ extern "C" HXGODOT_EXPORT int hxgodot_create(int64_t p_object_id, const char *p_
 		}
 		instance->__SetField(String("__hxgodotId"), hx::Val(String(p_object_id)), HX_PROP_DYNAMIC);
 
-		/* The GC root must live inside the map entry: the address passed to
-		 * GCAddRoot is read by the collector on every collection, so it has to
-		 * stay valid until GCRemoveRoot. std::unordered_map keeps the address
-		 * of an element stable across rehashes. */
 		{
 			std::lock_guard<std::mutex> lock(g_state_mutex);
 			Instance &record = g_instances[p_object_id];
@@ -2061,7 +1951,6 @@ extern "C" HXGODOT_EXPORT int hxgodot_create(int64_t p_object_id, const char *p_
 			hx::GCAddRoot(&record.root);
 		}
 
-		/* Haxe constructors are the equivalent of GDScript's _init. */
 		Dynamic init = field_of(instance, "_init");
 		if (init.mPtr != nullptr && init->__GetType() == vtFunction) {
 			Array<Dynamic> empty = Array_obj<Dynamic>::__new();
@@ -2298,8 +2187,6 @@ extern "C" HXGODOT_EXPORT void hxgodot_release_closure(int64_t p_closure) {
 	release_closure_now(p_closure);
 }
 
-/* ----------------------------------------------- Haxe-facing entry points -- */
-
 Dynamic hxgodot_haxe_call(String p_object_id, String p_method, Array<Dynamic> p_args) {
 	drain_pending();
 	Dynamic result = null();
@@ -2384,8 +2271,6 @@ Dynamic hxgodot_haxe_variant_call_static(String p_type, String p_method, Array<D
 	return from_abi(result);
 }
 
-/* Only used if the host is too old to provide Variant comparison. Hosts are
- * version checked, so this is a defensive identity comparison. */
 static bool value_identity_equal(Dynamic p_a, Dynamic p_b) {
 	if (p_a.mPtr == nullptr || p_b.mPtr == nullptr) {
 		return p_a.mPtr == p_b.mPtr;
@@ -2425,9 +2310,6 @@ int hxgodot_haxe_value_compare(Dynamic p_a, Dynamic p_b) {
 	return comparison;
 }
 
-/* Copies every instance field of a freshly decoded built-in value back into
- * the wrapper the Haxe program holds. Only value types reach this: engine
- * object wrappers keep their identity in `__hxgodotId`. */
 void copy_value_fields(Dynamic p_target, Dynamic p_source) {
 	if (p_target.mPtr == nullptr || p_source.mPtr == nullptr) {
 		return;
@@ -2502,11 +2384,6 @@ Dynamic hxgodot_haxe_create_object(String p_class) {
 	return wrap_engine_object((int64_t)strtoll(id.utf8_str(), nullptr, 10), true, false);
 }
 
-/* Used by generated `new()` before it creates anything: returns the id of the
- * engine object the current script instance is being constructed for, or an
- * empty string when this wrapper is not that object. The wrapper's runtime
- * class has to match the class hxgodot_create() is constructing, so field
- * initializers that build unrelated engine objects never steal the id. */
 String hxgodot_haxe_script_self_id(Dynamic p_wrapper) {
 	if (!t_creating_script_instance || p_wrapper.mPtr == nullptr ||
 			t_script_object_id == 0 || t_script_class == nullptr) {
@@ -2518,9 +2395,6 @@ String hxgodot_haxe_script_self_id(Dynamic p_wrapper) {
 	return String(t_script_object_id);
 }
 
-/* Used by generated `new()`: creates the engine object and returns its id, or
- * an empty string when the object is materialised by the engine instead
- * (script instances). The wrapper is bound by hxgodot_haxe_bind_wrapper(). */
 String hxgodot_haxe_new_object(String p_class) {
 	drain_pending();
 	if (t_creating_script_instance) {
@@ -2613,10 +2487,6 @@ int hxgodot_haxe_push_audio_frames(String p_playback_id, const void *p_samples, 
 	return g_host.push_audio_frames((int64_t)strtoll(p_playback_id.utf8_str(), nullptr, 10), p_samples, p_frames, p_channels);
 }
 
-/* Virtual file system. `file_open` returns a small handle (0 on failure) so it
- * crosses into Haxe as an Int; the size and the positions are 64 bit and
- * travel as Int64. `file_read` fills the caller's buffer directly, which is
- * what keeps a streamed media out of Haxe memory. */
 int hxgodot_haxe_file_open(String p_path) {
 	if (g_host.file_open == nullptr || p_path == null()) {
 		return 0;
@@ -2653,11 +2523,6 @@ void hxgodot_haxe_file_close(int p_handle) {
 	g_host.file_close((int64_t)p_handle);
 }
 
-/* Streaming audio. The stream is created and owned by the engine (a native
- * `AudioStream` fed from another thread), so Haxe only ever holds the small
- * handle: no generated binding has to know about the class. `open` returns 0 on
- * failure. `write` is called from the decoder's audio callback thread and is
- * deliberately free of any bookkeeping that expects the main thread. */
 int hxgodot_haxe_audio_stream_open(double p_mix_rate, double p_buffer_len, double p_target_len) {
 	if (g_host.audio_stream_open == nullptr) {
 		return 0;

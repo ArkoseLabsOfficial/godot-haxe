@@ -38,16 +38,6 @@
 #include "core/templates/hash_set.h"
 #include "core/templates/vector.h"
 
-/* Index of the installed Haxe standard library.
- *
- * Completion has to know Haxe's own types (`Array`, `Map`, `String`,
- * `StringTools`, `haxe.io.Bytes`, ...) as well as the engine bindings. This
- * index locates the standard library that belongs to the Haxe compiler the
- * project builds with, walks its `.hx` files once to record the type names,
- * and parses a file only when a member list or a definition is actually asked
- * for. Nothing is hard coded: a different Haxe installation is followed as
- * long as its standard library keeps the usual layout.
- */
 class HaxeStdLibrary {
 	static HaxeStdLibrary *singleton;
 
@@ -55,43 +45,28 @@ class HaxeStdLibrary {
 	bool indexed = false;
 	String std_dir;
 	String error;
-	/* Full type name (`haxe.ds.StringMap`) to its source file. */
 	HashMap<String, String> file_of_type;
-	/* Top level types (`Array`, `String`, ...) are also reachable by their
-	 * short name; package types are not, so they do not shadow engine or
-	 * project classes. */
 	HashSet<String> top_level_types;
 	Vector<String> type_names;
 	HashSet<String> packages;
-	/* Parsed on demand and kept, since member lists are requested repeatedly. */
 	HashMap<String, HaxeClassInfo> parsed;
 
 	void index();
 	void add_type(const String &p_fq_name, const String &p_path, bool p_top_level);
-	/* Type names declared by a single file, from its primary type and any
-	 * secondary types. */
 	bool parse_file(const String &p_fq_name, HaxeClassInfo &r_info);
 
 public:
 	static HaxeStdLibrary *get_singleton();
 
-	/* Locates the standard library and records the type names. Returns false
-	 * and stores the reason in get_error() when none can be found. */
 	bool ensure_indexed();
 	String get_error() const;
 	String get_std_dir() const;
 
-	/* True when p_name (short for a top level type, qualified otherwise) is a
-	 * standard library type. */
 	bool has_type(const String &p_name) const;
-	/* Every recorded type, top level names first. */
 	const Vector<String> &get_type_names() const;
 
-	/* Parses and returns the type named by `p_name`. */
 	bool get_type_info(const String &p_name, HaxeClassInfo &r_info);
 
-	/* For `import` completion: types declared directly in p_package (short
-	 * names), and its immediate subpackages. */
 	Vector<String> get_package_types(const String &p_package);
 	Vector<String> get_subpackages(const String &p_package);
 

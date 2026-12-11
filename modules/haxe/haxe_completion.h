@@ -34,20 +34,9 @@
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
 
-/* Code completion and symbol lookup for Haxe scripts.
- *
- * Everything is resolved inside the engine: engine binding metadata
- * (`api.json`) and the project source index provide completion, member lists
- * and "go to definition", so no external Haxe installation is needed.
- */
 Error haxe_complete_code(const String &p_code, const String &p_path, Object *p_owner, List<ScriptLanguage::CodeCompletionOption> *r_options, bool &r_force, String &r_call_hint);
 Error haxe_lookup_code(const String &p_code, const String &p_symbol, const String &p_path, Object *p_owner, ScriptLanguage::LookupResult &r_result);
 
-/* Resolves the Haxe type of a dotted expression (`self.position`) inside a
- * script. Used by completion and by the editor plugin to find the documentation
- * page of a member. Returns an empty string when the type cannot be derived.
- */
 String haxe_resolve_member_type(const Vector<String> &p_path, const String &p_script_path);
 
-/* Splits `a.b.c` into segments. */
 Vector<String> haxe_split_expression(const String &p_expression);

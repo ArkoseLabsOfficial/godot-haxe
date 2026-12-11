@@ -42,9 +42,6 @@
 
 namespace {
 
-/* Exported members of a class, followed by the exported members inherited from
- * its project base classes. Exports declared by the class itself win when a
- * base class repeats a name. */
 Vector<HaxeMemberInfo> collect_exported_members(const HaxeClassInfo &p_info) {
 	Vector<HaxeMemberInfo> members = p_info.members;
 	HashSet<String> seen;
@@ -71,9 +68,6 @@ Vector<HaxeMemberInfo> collect_exported_members(const HaxeClassInfo &p_info) {
 	return members;
 }
 
-/* Walks the base chain (project classes first, then library classes) and calls
- * `p_visit` for each class, starting with the class itself. Stops on a cycle or
- * a base that cannot be resolved. */
 template <typename F>
 void for_each_base_class(const HaxeClassInfo &p_info, F p_visit) {
 	p_visit(p_info);
@@ -90,7 +84,7 @@ void for_each_base_class(const HaxeClassInfo &p_info, F p_visit) {
 	}
 }
 
-} // namespace
+} //namespace
 
 void HaxeScript::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_source_code", "path"), &HaxeScript::load_source_code);
@@ -98,7 +92,6 @@ void HaxeScript::_bind_methods() {
 
 void HaxeScript::_notification(int p_what) {
 	if (p_what == NOTIFICATION_POSTINITIALIZE) {
-		// Nothing to do: the loader calls set_path()/load_source_code().
 	}
 }
 
@@ -125,10 +118,6 @@ void HaxeScript::set_path(const String &p_path, bool p_take_over) {
 	}
 }
 
-/* Replaces the leading `package;` of a templated script with the package its
- * destination implies (`res://source/game/Coin.hx` → `package game;`). Only a
- * package statement in the file header is touched, so a custom script template
- * that starts with something else is left alone. */
 void HaxeScript::_apply_template_package(const String &p_path) {
 	if (source_code.is_empty()) {
 		return;
@@ -161,10 +150,6 @@ Error HaxeScript::load_source_code(const String &p_path) {
 	}
 
 	source_code = file->get_as_utf8_string();
-	// An exported game ships empty `.hx` stubs and the class descriptions in
-	// the packaged metadata manifest, the same way Godot's C# export stubs out
-	// its scripts. Parsing the stub would report a parse error, so the manifest
-	// is the source of truth there.
 	if (HaxeProject::uses_packaged_metadata() && source_code.strip_edges().is_empty()) {
 		if (!HaxeProject::get_class_info(p_path, class_info) || !class_info.valid) {
 			load_error = class_info.error.is_empty()
@@ -188,23 +173,11 @@ Error HaxeScript::load_source_code(const String &p_path) {
 
 	native_base_type = HaxeProject::resolve_native_base(class_info);
 	if (class_info.name.is_empty()) {
-		// A valid module without a type yet (a freshly created or still empty
-		// `.hx`). It loads and can be edited; it just cannot be attached until
-		// a class is written. This mirrors an empty GDScript, which also loads
-		// without being instantiable.
 		load_error = String();
 		emit_changed();
 		return OK;
 	}
 	if (native_base_type.is_empty()) {
-		// A Haxe class that does not reach a Godot type — a macro class, a
-		// plain helper type, or a class extending a type only the compiler
-		// knows — is still a valid `.hx` module. It is not a Godot script
-		// (it cannot be attached or instantiated, see `is_valid()`), but the
-		// editor has to open and edit it, exactly like GDScript accepts a
-		// script whose `extends` the engine cannot resolve and lets the
-		// compiler report a real problem. `load_error` describes why the file
-		// is not attachable; it is deliberately not printed as an error.
 		load_error = vformat("'%s' (extends %s) does not extend a Godot class, so it is not a script that can be attached. The base must be a Godot class or another Haxe script in this project.",
 				class_info.name, class_info.base);
 		emit_changed();
@@ -220,18 +193,12 @@ void HaxeScript::set_source_code(const String &p_code) {
 	source_code = p_code;
 	parse_haxe_source(source_code, get_path(), class_info);
 	native_base_type = HaxeProject::resolve_native_base(class_info);
-	// Publish the unsaved parse to the project index so a subclass that
-	// inherits from this script resolves the same members the editor is
-	// showing, instead of the previous version still on disk.
 	HaxeProject::cache_class_info(class_info);
 	emit_changed();
 }
 
 void HaxeScript::update_exports() {
 #ifdef TOOLS_ENABLED
-	// An `@:export` edit changes the Inspector; an edit to a method body does
-	// not. Compare the exported members first so typing elsewhere does not
-	// refresh every dependent script on each debounced validate.
 	const Vector<HaxeMemberInfo> exported = collect_exported_members(class_info);
 	String signature;
 	for (const HaxeMemberInfo &member : exported) {
@@ -253,9 +220,6 @@ void HaxeScript::update_exports() {
 	}
 	export_signature = signature;
 	_update_placeholders();
-	// Members are inherited, so the scripts that extend this one show the new
-	// set too. This is the real-time path: the editor calls this while the
-	// script is being typed, before it is saved or reloaded.
 	if (HaxeLanguage *language = HaxeLanguage::get_singleton()) {
 		language->refresh_dependent_exports(this);
 	}
@@ -272,24 +236,16 @@ bool HaxeScript::can_instantiate() const {
 	if (!class_info.valid || class_info.is_abstract || class_info.fq_name.is_empty()) {
 		return false;
 	}
-	// A class that does not reach a Godot type (a macro or helper class, see
-	// `load_source_code`) has no native base to attach the instance to, so it
-	// cannot be instantiated even though the file loaded and is editable.
 	if (native_base_type.is_empty()) {
 		return false;
 	}
 #ifdef TOOLS_ENABLED
-	// Only `@:tool` classes are compiled into the editor library, so a regular
-	// class cannot be instantiated in the editor. A placeholder instance is
-	// used instead, which exposes the exported members parsed from the source.
 	if (Engine::get_singleton()->is_recovery_mode_hint()) {
 		return false;
 	}
 	if (Engine::get_singleton()->is_editor_hint()) {
 		return is_tool();
 	}
-	// Like GDScript: outside of `@:tool` classes, project code must not run
-	// while the editor has scripting turned off.
 	if (!is_tool() && !ScriptServer::is_scripting_enabled()) {
 		return false;
 	}
@@ -308,18 +264,12 @@ Ref<Script> HaxeScript::get_base_script() const {
 		return Ref<Script>();
 	}
 	if (parent_path == get_path() || from_library) {
-		// A base from an installed haxelib is not a project script: it has no
-		// editable resource, so it must not be handed out as one. The class
-		// chain and its exported members still resolve through the index.
 		return Ref<Script>();
 	}
 	return ResourceLoader::load(parent_path, "Script");
 }
 
 StringName HaxeScript::get_global_name() const {
-	// Only `@:globalClass` classes are registered with the editor as named
-	// classes (and offered in the "Create Node"/"Add Child Node" dialogs). The
-	// other scripts are attached to nodes but have no global type name.
 	if (!class_info.is_global_class) {
 		return StringName();
 	}
@@ -396,8 +346,6 @@ void HaxeScript::_update_placeholders() {
 
 PlaceHolderScriptInstance *HaxeScript::placeholder_instance_create(Object *p_this) {
 #ifdef TOOLS_ENABLED
-	// Non-tool scripts do not run in the editor, but their exported members
-	// must still show up in the inspector.
 	PlaceHolderScriptInstance *placeholder = memnew(PlaceHolderScriptInstance(HaxeLanguage::get_singleton(), Ref<Script>(this), p_this));
 	placeholders.insert(placeholder);
 	_update_placeholders();
@@ -428,8 +376,6 @@ Error HaxeScript::reload(bool p_keep_state) {
 		HaxeProject::invalidate(get_path());
 #ifdef TOOLS_ENABLED
 		_update_placeholders();
-		// Exported members come from the base chain, so scripts that inherit
-		// from this one must be refreshed as well.
 		if (HaxeLanguage *language = HaxeLanguage::get_singleton()) {
 			language->reload_dependent_scripts(this);
 		}
@@ -450,8 +396,6 @@ Vector<DocData::ClassDoc> HaxeScript::get_documentation() const {
 	}
 	DocData::ClassDoc doc;
 	doc.name = class_info.name;
-	// A doc comment above the class is its description; without one the editor
-	// still gets a line saying what the file is.
 	if (!class_info.doc.is_empty()) {
 		doc.brief_description = class_info.doc;
 	} else if (native_base_type.is_empty()) {
@@ -465,10 +409,6 @@ Vector<DocData::ClassDoc> HaxeScript::get_documentation() const {
 		DocData::PropertyDoc property;
 		property.name = member.name;
 		property.type = variant_type_to_haxe(haxe_type_to_variant(member.type, property.enumeration));
-		// The description is the `/** ... */` comment of the declaration. The
-		// Inspector and the built-in help show it as the property's text; the
-		// fallback keeps a property without a comment readable instead of
-		// appearing undocumented.
 		property.description = member.doc.is_empty()
 				? vformat("Exported Haxe property of type %s.", member.type)
 				: member.doc;
@@ -493,9 +433,6 @@ Vector<DocData::ClassDoc> HaxeScript::get_documentation() const {
 }
 
 String HaxeScript::get_class_icon_path() const {
-	/* No script icon: like GDScript without `@icon`, a `.hx` file does not
-	 * override the icon of the object it is attached to. The Scene dock then
-	 * keeps the object's native type icon. */
 	return String();
 }
 #endif
@@ -525,10 +462,6 @@ bool HaxeScript::is_valid() const {
 	if (!class_info.valid) {
 		return false;
 	}
-	// A module without a type yet (a freshly created or still empty `.hx`) has
-	// no native base, but it parsed cleanly and can be edited; it becomes a
-	// script once a class is written. A *named* class with no resolved base is
-	// the real error case and stays invalid.
 	return !native_base_type.is_empty() || class_info.name.is_empty();
 }
 
@@ -612,9 +545,6 @@ void HaxeScript::get_inherited_script_method_list(List<MethodInfo> *p_list) cons
 }
 
 void HaxeScript::get_script_property_list(List<PropertyInfo> *p_list) const {
-	// Inspector groups are extra entries in the property list, the same ones
-	// the GDScript parser adds for `@export_group`: every property after an
-	// entry with PROPERTY_USAGE_GROUP is displayed under that heading.
 	String current_group;
 	String current_subgroup;
 	for (const HaxeMemberInfo &member : collect_exported_members(class_info)) {
@@ -630,8 +560,6 @@ void HaxeScript::get_script_property_list(List<PropertyInfo> *p_list) const {
 		}
 		if (member.subgroup != current_subgroup) {
 			current_subgroup = member.subgroup;
-			// A subgroup only exists inside a group, which is how the
-			// inspector reads the list.
 			if (!current_subgroup.is_empty() && !current_group.is_empty()) {
 				PropertyInfo subgroup;
 				subgroup.name = current_subgroup;

@@ -43,17 +43,6 @@ class TextEdit;
 class Timer;
 class VBoxContainer;
 
-/* Editor integration for Haxe.
- *
- * The plugin owns the "Haxe" bottom panel, whose content is the build log of
- * the last compilation (read only, so it can be selected and copied). Compiler
- * and parser errors are reported to the Output panel, where the `res://`
- * locations become clickable links. All language tooling (parsing, completion
- * and lookup) runs inside the engine, so no external process is spawned. The
- * per-project haxelib manager lives in the Project Settings dialog, and the
- * plugin registers as an engine build callback so `--build-solutions` compiles
- * the project before the editor starts.
- */
 class HaxeEditorPlugin : public EditorPlugin {
 	GDCLASS(HaxeEditorPlugin, EditorPlugin);
 
@@ -87,20 +76,13 @@ class HaxeEditorPlugin : public EditorPlugin {
 	String toolchain_problem;
 	bool log_initialized = false;
 	uint64_t log_hash = 0;
-	/* True from the moment a Run build starts until its result has been
-	 * applied. The Run build pumps the editor's main loop so the window keeps
-	 * drawing, which can deliver a second Run: that one is refused instead of
-	 * racing the compiler. */
 	bool run_build_active = false;
 
 	bool reload_build_active = false;
 	String reload_suppressed_stamp;
 	int reload_poll_counter = 0;
 
-	/* Turns a finished build into editor messages, a status line and the
-	 * build log. Shared by the blocking and the background path. */
 	bool _apply_build_result(const HaxeBuild::Result &p_result, String &r_error);
-	/* Locks or unlocks the toolbar while a background build runs. */
 	void _set_building(bool p_building);
 	void _build(bool p_force);
 	void _open_libraries();
@@ -122,16 +104,7 @@ public:
 	void _notification(int p_what);
 	String get_plugin_name() const override;
 
-	/* Runs before the project is played. Compiles the game library so a failed
-	 * build never launches a stale binary; returns false to abort the run.
-	 * While the compiler runs the editor's main loop is pumped, so the Haxe
-	 * panel shows the live output instead of the window appearing frozen. */
 	bool build() override;
 
-	/* Registered with EditorNode::add_build_callback. `--build-solutions` uses
-	 * the callback to compile the editor library, which is what the editor
-	 * loads scripts from; the engine also runs build callbacks from its Run
-	 * buttons, and there the game library produced by `build()` is what is
-	 * needed, so this does nothing outside a command line build. */
 	static bool build_solutions();
 };

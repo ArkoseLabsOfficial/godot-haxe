@@ -19,9 +19,6 @@ import os
 import re
 import sys
 
-# Identifiers that cannot be used as Haxe names. Godot only uses a handful of
-# them (GDScript.new, some shader node properties). The engine name is always
-# emitted as a string literal, so renaming the Haxe identifier is safe.
 KEYWORDS = {
     "abstract",
     "break",
@@ -72,8 +69,6 @@ KEYWORDS = {
     "while",
 }
 
-# Built-in value types that are handled by the Haxe language or mapped to Haxe
-# types instead of getting a generated class.
 MAPPED_BUILTINS = {
     "Nil",
     "bool",
@@ -85,22 +80,11 @@ MAPPED_BUILTINS = {
     "Array",
 }
 
-# Engine methods that take a path and return a broad engine class. They are
-# emitted as generic methods with a trailing `Class<T>` argument so the caller
-# can refine the result type:
-#
-#   get_node("Player")               // godot.Node
-#   get_node("Player", PlayerClass)  // PlayerClass
-#
-# Only methods whose declared return type is a concrete `godot.*` class can be
-# refined this way; the constraint is taken from that declared type.
 TYPED_ACCESSORS = {
     "get_node",
     "get_node_or_null",
 }
 
-# Members stored directly on the Haxe wrapper. Everything else that a built-in
-# type exposes is derived and resolved through the engine.
 PRIMARY_MEMBERS = {
     "Vector2": ["x", "y"],
     "Vector2i": ["x", "y"],
@@ -152,8 +136,6 @@ PACKED_ARRAYS = (
     "PackedVector4Array",
 )
 
-# Constructors. extension_api.json does not describe them, so the argument
-# lists follow the documented GDScript constructors.
 CONSTRUCTORS = {
     "Vector2": ("x:Float = 0.0, y:Float = 0.0", ["this.x = x;", "this.y = y;"]),
     "Vector2i": ("x:Int = 0, y:Int = 0", ["this.x = x;", "this.y = y;"]),
@@ -231,7 +213,6 @@ CONSTRUCTORS = {
 for _packed in PACKED_ARRAYS:
     CONSTRUCTORS[_packed] = ("", ["__initFields();"])
 
-# Extra fields that carry the state of non-math built-in values.
 SPECIAL_FIELDS = {
     "Callable": [
         "public var kind:Int = 0;",
@@ -495,9 +476,6 @@ def _packed_mutators(name):
     }
 
 
-# Methods that mutate a value in place. They cannot be forwarded to the engine
-# because the engine would mutate a temporary copy; the Haxe representation is
-# the source of truth for these.
 MUTATORS = {
     "Dictionary": {
         "clear": """public function clear():Void {
@@ -633,8 +611,6 @@ MUTATORS = {
 for _packed in PACKED_ARRAYS:
     MUTATORS[_packed] = _packed_mutators(_packed)
 
-# Static helpers for values whose constructor is not the natural way to build
-# them.
 EXTRA_STATICS = {
     "Transform3D": """
 	public static function fromFloats(xx:Float, xy:Float, xz:Float, yx:Float, yy:Float, yz:Float,
@@ -740,9 +716,6 @@ def scalar_literal(text):
     return None
 
 
-# Godot 4.7 encodes the element type of a typed container inside the type
-# string: `typedarray::24/17:Font` is Array[Font] (Variant::OBJECT with
-# PROPERTY_HINT_RESOURCE_TYPE) and `typedarray::27/0:` is Array[Dictionary].
 VARIANT_TYPE_NAMES = {
     0: "Nil",
     1: "bool",
@@ -791,15 +764,8 @@ class Generator:
         self.api = api
         self.out_dir = out_dir
         self.class_names = {c["name"] for c in api["classes"]}
-        # Built-in value classes (Vector3, ...) are not in `classes`, but engine
-        # methods still use their enums (Vector3.Axis). Those enums are not
-        # emitted as Haxe types, so they are represented as Int like the enums
-        # of regular classes.
         self.builtin_class_names = {c["name"] for c in api.get("builtin_classes") or []}
         self.version = api["header"]["version_full_name"].replace(".custom_build", "").replace("custom_build", "stable")
-        # Built-in values whose representation lives in the Haxe wrapper
-        # (`__keys`/`__values` or `__data`). Their non-const methods must copy
-        # the engine's updated value back into the wrapper.
         self.stateful = set(["Dictionary"]) | set(PACKED_ARRAYS)
         self.class_enums = {}
         self.classes = {c["name"]: c for c in api["classes"]}
@@ -808,7 +774,6 @@ class Generator:
                 self.class_enums.setdefault(enum["name"], []).append(cls["name"])
         self._inherited = {}
 
-    # ---- inheritance ---------------------------------------------------
 
     def ancestors(self, name):
         result = []
@@ -874,8 +839,6 @@ class Generator:
                 continue
             signature = inherited[member]
             if signature[0] == "accessor":
-                # Same accessor in an ancestor: the property itself would be a
-                # redefinition, which Haxe rejects inside a subclass.
                 return overrides["get"], overrides["set"], (member, "property redefinition")
             return_type, argument_count = signature
             expected = 0 if direction == "get" else 1
@@ -902,7 +865,6 @@ class Generator:
             return True
         return False
 
-    # ---- types ---------------------------------------------------------
 
     def typed_element(self, name, param):
         name = name.strip()
@@ -950,9 +912,6 @@ class Generator:
         if name.startswith("bitfield::"):
             return self.enum_path(name[len("bitfield::") :])
         if "," in name:
-            # "BaseMaterial3D,ShaderMaterial" or "Texture2D,-AnimatedTexture".
-            # Negative entries are exclusions; the first positive one is the
-            # type the engine actually documents.
             for part in name.split(","):
                 part = part.strip()
                 if part and not part.startswith("-"):
@@ -1051,7 +1010,6 @@ class Generator:
             ["var %s:%s = %s == null ? %s : %s;" % (local, array_type, name, expr, name)],
         )
 
-    # ---- members -------------------------------------------------------
 
     def method(self, owner, method, is_builtin, override=False):
         name = ident(method["name"])
@@ -1070,13 +1028,6 @@ class Generator:
             declarations.append(declaration)
             expressions.append(expression)
             prelude.extend(lines)
-        # A typed accessor (`get_node`, `get_node_or_null`) returns a broad
-        # engine class, but takes a trailing `Class<T>` argument that refines
-        # the result. Haxe has no method overloading, so the generator emits a
-        # single generic method whose type parameter defaults to the declared
-        # return type: `get_node<T:godot.Node>(path:String, ?type:Class<T>):T`.
-        # The type argument only tells the compiler and editor completion what
-        # the value is; the engine call still passes the path alone.
         generic_parameter = None
         constraint = return_type[len("godot.") :]
         if (
@@ -1105,8 +1056,6 @@ class Generator:
             elif method.get("is_const", True) or owner not in self.stateful:
                 call = 'Native.variantCall(this, "%s", %s)' % (method["name"], call_args)
             else:
-                # Non-const built-in methods mutate the value they are called
-                # on; the updated primary fields are copied back into `this`.
                 call = 'Native.variantCallMutating(this, "%s", %s)' % (method["name"], call_args)
             body.append("%s;" % call if return_type == "Void" else "return cast %s;" % call)
         else:
@@ -1137,9 +1086,6 @@ class Generator:
         if type_name == "String":
             return '""'
         if type_name.startswith("godot.GD."):
-            # Global enums are `enum abstract X(Int)`, i.e. value types on
-            # static targets. `null` is not a valid value for them, so the
-            # generated virtual stub has to return 0 instead.
             return "0"
         return "null"
 
@@ -1176,7 +1122,6 @@ class Generator:
         lines.append("}")
         return "\n".join(lines)
 
-    # ---- files ---------------------------------------------------------
 
     def class_file(self, cls):
         name = cls["name"]
@@ -1184,8 +1129,6 @@ class Generator:
         base = cls.get("inherits")
         out = [HEADER % self.version, "package godot;", "", "import hxgodot.Native;", ""]
 
-        # Value types carry the object property they were read from, so that a
-        # component write reaches the object (see `hxgodot.ValueOwner`).
         owns_value = name in PRIMARY_MEMBERS
         if is_builtin:
             out.append("@:keep")
@@ -1209,10 +1152,6 @@ class Generator:
 
         if cls.get("is_singleton"):
             singleton = cls.get("singleton_name") or name
-            # The engine owns these objects, so there is no `new`: they are
-            # reached through `Native.singleton`. Both a method (`instance()`)
-            # and a property (`singleton`) are emitted; the property reads like
-            # GDScript's implicit singleton access.
             out.append("")
             out.append("\t/** The engine singleton instance. */")
             out.append("\tpublic static function instance():godot.%s {" % name)
@@ -1280,8 +1219,6 @@ class Generator:
         if name in EXTRA_STATICS:
             out.append(EXTRA_STATICS[name])
         if is_builtin:
-            # Engine formatting, so `str(vector)` prints `(1, 2)` exactly like
-            # GDScript instead of a Haxe class name.
             out.append("")
             out.append("\t/** Text form using the engine's own formatting. */")
             out.append("\tpublic function toString():String {")
@@ -1318,13 +1255,6 @@ class Generator:
             out.append("")
             out.extend(self.property_accessor(prop, override_get, override_set))
 
-        # Haxe requires property accessors to be named get_<property> and
-        # set_<property>. When the engine getter/setter has that exact name the
-        # accessor *is* that method, so nothing is lost. When it has another
-        # name (is_enabled, has_autowrap, ...) the accessor is synthesized and a
-        # same-named method with different semantics would collide; the
-        # property wins (11 cases in 4.7.2) and the method stays reachable
-        # through hxCall().
         method_names = {m["name"] for m in cls.get("methods") or []}
         reserved = set()
         for prop in cls.get("properties") or []:
@@ -1335,10 +1265,6 @@ class Generator:
                 reserved.add(accessor_name)
                 if accessor_name != engine_name and accessor_name in method_names:
                     dropped_methods.append((name, accessor_name, engine_name, prop["name"]))
-        # A value type declares its components as properties too, so a method
-        # that happens to be named `get_<component>` (`Transform2D.get_origin`)
-        # would be the same Haxe function. The property is the component, so
-        # the method is dropped; it stays reachable through hxCall().
         for member in PRIMARY_MEMBERS.get(name, []):
             for direction in ("get_", "set_"):
                 accessor_name = direction + ident(member)
@@ -1365,11 +1291,6 @@ class Generator:
                 )
             )
 
-        # A signal is reachable both as a `Signal` value on the instance
-        # (`button_down.connect(...)`, the form the editor suggests and
-        # GDScript uses) and as the static name constant the event is emitted
-        # with (`SIGNAL_BUTTON_DOWN`). The instance member is a `get` only
-        # property: a signal cannot be assigned.
         for signal in cls.get("signals") or []:
             signal_name = ident(signal["name"])
             out.append("")
@@ -1382,7 +1303,6 @@ class Generator:
                 '\t@:keep public static inline var SIGNAL_%s:String = "%s";' % (signal["name"].upper(), signal["name"])
             )
 
-        # Enum values become Int constants on the class, mirroring GDScript.
         for enum in cls.get("enums") or []:
             for value in enum["values"]:
                 if not int_fits(str(value["value"])):
@@ -1411,8 +1331,6 @@ class Generator:
         lines.append("")
         lines.append("\t@:noCompletion function get_%s():%s {" % (name, member_type))
         if member_type.startswith("godot."):
-            # A nested value is copied as well, so a caller that keeps it does
-            # not mutate this value behind its back.
             lines.append(
                 '\t\treturn __%s == null ? null : __%s.__hxcopy().__hxbindValue(this, "%s");' % (name, name, member)
             )
@@ -1450,10 +1368,6 @@ class Generator:
         getter = prop.get("getter")
         setter = prop.get("setter")
         index = prop.get("index")
-        # A value type is passed by copy, so a getter that returned the plain
-        # value would make `node.position.x = 5` a write to a temporary. The
-        # copy is bound to this object and writes the whole value back through
-        # the property's setter (see `hxgodot.ValueOwner`).
         bound = getter and setter and prop["type"] in PRIMARY_MEMBERS
         accessors = ["get" if getter else "never", "set" if setter else "never"]
         lines = ["\tpublic var %s(%s):%s;" % (name, ", ".join(accessors), type_name)]
@@ -1516,10 +1430,6 @@ class Generator:
                 out.append("\t\t" + line)
             out.append("\t\t%s;" % call if return_type == "Void" else "\t\treturn cast %s;" % call)
             out.append("\t}")
-        # GDScript/C# global helpers that the engine API dump does not list:
-        # `load`, `preload`, `convert`, `is_instance_of`, `type_exists`, `char`,
-        # `ord` and the call-stack helpers. They are written in Haxe and call
-        # the same engine functions the GDScript built-ins use.
         out.append("")
         out.append("\t/** GDScript's `load()` and C#'s `GD.Load()`: the resource at `path`.")
         out.append("\t * Assign it to a typed variable, or call `load_as`, for a typed value. */")
@@ -1604,7 +1514,6 @@ class Generator:
         out.append("}")
         return "\n".join(out) + "\n"
 
-    # ---- editor metadata ------------------------------------------------
 
     def api_index(self):
         """Compact metadata used by the editor for completion and lookup.
@@ -1631,8 +1540,6 @@ class Generator:
                 "enums": {},
                 "constants": [],
             }
-            # Accessor named methods are shadowed by the property of the same
-            # name, exactly like in the generated sources.
             reserved = set()
             for prop in cls.get("properties") or []:
                 for direction, engine_name in (("get_", prop.get("getter")), ("set_", prop.get("setter"))):
@@ -1652,9 +1559,6 @@ class Generator:
                 return_type = method.get("return_type")
                 if return_type is None:
                     return_type = (method.get("return_value") or {}).get("type", "void")
-                # The parameter names, renamed and de-duplicated exactly like
-                # `param()` does for the generated source, so a call hint shows
-                # the name the Haxe method actually declares.
                 argument_names = []
                 used_names = set()
                 for arg in method.get("arguments") or []:
