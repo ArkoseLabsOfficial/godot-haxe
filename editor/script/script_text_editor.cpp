@@ -352,20 +352,12 @@ void ScriptTextEditor::_set_theme_for_script() {
 		String beg = comment.get_slicec(' ', 0);
 		String end = comment.get_slice_count(" ") > 1 ? comment.get_slicec(' ', 1) : String();
 		text_edit->add_comment_delimiter(beg, end, end.is_empty());
-
-		if (!end.is_empty() && !text_edit->has_auto_brace_completion_open_key(beg)) {
-			text_edit->add_auto_brace_completion_pair(beg, end);
-		}
 	}
 
 	for (const String &doc_comment : script->get_language()->get_doc_comment_delimiters()) {
 		String beg = doc_comment.get_slicec(' ', 0);
 		String end = doc_comment.get_slice_count(" ") > 1 ? doc_comment.get_slicec(' ', 1) : String();
 		text_edit->add_comment_delimiter(beg, end, end.is_empty());
-
-		if (!end.is_empty() && !text_edit->has_auto_brace_completion_open_key(beg)) {
-			text_edit->add_auto_brace_completion_pair(beg, end);
-		}
 	}
 }
 

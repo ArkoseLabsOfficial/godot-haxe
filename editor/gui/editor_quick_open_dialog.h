@@ -100,6 +100,7 @@ public:
 	bool has_nothing_selected() const;
 	ResourceUID::ID get_selected() const;
 	String get_selected_path() const;
+	String get_selected_resource_path() const;
 	const Vector<StringName> &get_base_types() const;
 
 	bool is_instant_preview_enabled() const;

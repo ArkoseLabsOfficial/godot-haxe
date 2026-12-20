@@ -31,6 +31,7 @@
 #include "dir_access.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -187,47 +188,73 @@ DirAccess::AccessType DirAccess::get_access_type() const {
 	return _access_type;
 }
 
+static String _globalize_dir_virtual_path(const String &p_path) {
+	if (p_path.begins_with("res://")) {
+		ProjectSettings *settings = ProjectSettings::get_singleton();
+		if (settings != nullptr) {
+			String resource_path = settings->get_resource_path();
+			if (!resource_path.is_empty()) {
+				return p_path.replace_first("res:/", resource_path);
+			}
+		}
+		return p_path.replace_first("res://", "");
+	}
+	if (p_path.begins_with("user://")) {
+		String data_dir = OS::get_singleton()->get_user_data_dir();
+		if (!data_dir.is_empty()) {
+			return p_path.replace_first("user:/", data_dir);
+		}
+		return p_path.replace_first("user://", "");
+	}
+	return p_path;
+}
+
 String DirAccess::fix_path(const String &p_path) const {
+	String r_path = p_path.replace_char('\\', '/');
+	if (AssetPathRegistry::is_asset_path(r_path)) {
+		r_path = AssetPathRegistry::resolve(r_path);
+	}
+
 	switch (_access_type) {
 		case ACCESS_RESOURCES: {
 			if (ProjectSettings::get_singleton()) {
-				if (p_path.begins_with("res://")) {
-					String resource_path = ProjectSettings::get_singleton()->get_resource_path();
-					if (!resource_path.is_empty()) {
-						return p_path.replace_first("res:/", resource_path);
-					}
-					return p_path.replace_first("res://", "");
+				if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+					return _globalize_dir_virtual_path(r_path);
+				}
+				r_path = AssetPathRegistry::resolve(r_path);
+				if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+					return _globalize_dir_virtual_path(r_path);
 				}
 			}
 
 		} break;
 		case ACCESS_USERDATA: {
-			if (p_path.begins_with("user://")) {
-				String data_dir = OS::get_singleton()->get_user_data_dir();
-				if (!data_dir.is_empty()) {
-					return p_path.replace_first("user:/", data_dir);
-				}
-				return p_path.replace_first("user://", "");
+			if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+				return _globalize_dir_virtual_path(r_path);
 			}
 
 		} break;
 		case ACCESS_FILESYSTEM: {
-			return p_path;
+			if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+				return _globalize_dir_virtual_path(r_path);
+			}
+			return AssetPathRegistry::resolve(r_path);
 		} break;
 		case ACCESS_MAX:
 			break; // Can't happen, but silences warning
 	}
 
-	return p_path;
+	return r_path;
 }
 
 DirAccess::CreateFunc DirAccess::create_func[ACCESS_MAX] = { nullptr, nullptr, nullptr };
 
 Ref<DirAccess> DirAccess::create_for_path(const String &p_path) {
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
 	Ref<DirAccess> da;
-	if (p_path.begins_with("res://")) {
+	if (path.begins_with("res://")) {
 		da = create(ACCESS_RESOURCES);
-	} else if (p_path.begins_with("user://")) {
+	} else if (path.begins_with("user://")) {
 		da = create(ACCESS_USERDATA);
 	} else {
 		da = create(ACCESS_FILESYSTEM);
@@ -237,9 +264,10 @@ Ref<DirAccess> DirAccess::create_for_path(const String &p_path) {
 }
 
 Ref<DirAccess> DirAccess::open(const String &p_path, Error *r_error) {
-	Ref<DirAccess> da = create_for_path(p_path);
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+	Ref<DirAccess> da = create_for_path(path);
 	ERR_FAIL_COND_V_MSG(da.is_null(), nullptr, vformat("Cannot create DirAccess for path '%s'.", p_path));
-	Error err = da->change_dir(p_path);
+	Error err = da->change_dir(path);
 	if (r_error) {
 		*r_error = err;
 	}
@@ -276,38 +304,46 @@ String DirAccess::_get_drive_label(int p_idx) {
 }
 
 Error DirAccess::make_dir_absolute(const String &p_dir) {
-	Ref<DirAccess> d = DirAccess::create_for_path(p_dir);
-	return d->make_dir(p_dir);
+	const String path = AssetPathRegistry::is_asset_path(p_dir) ? AssetPathRegistry::resolve(p_dir) : p_dir;
+	Ref<DirAccess> d = DirAccess::create_for_path(path);
+	return d->make_dir(path);
 }
 
 Error DirAccess::make_dir_recursive_absolute(const String &p_dir) {
-	Ref<DirAccess> d = DirAccess::create_for_path(p_dir);
-	return d->make_dir_recursive(p_dir);
+	const String path = AssetPathRegistry::is_asset_path(p_dir) ? AssetPathRegistry::resolve(p_dir) : p_dir;
+	Ref<DirAccess> d = DirAccess::create_for_path(path);
+	return d->make_dir_recursive(path);
 }
 
 bool DirAccess::dir_exists_absolute(const String &p_dir) {
-	Ref<DirAccess> d = DirAccess::create_for_path(p_dir);
-	return d->dir_exists(p_dir);
+	const String path = AssetPathRegistry::is_asset_path(p_dir) ? AssetPathRegistry::resolve(p_dir) : p_dir;
+	Ref<DirAccess> d = DirAccess::create_for_path(path);
+	return d->dir_exists(path);
 }
 
 Error DirAccess::copy_absolute(const String &p_from, const String &p_to, int p_chmod_flags) {
 	Ref<DirAccess> d = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
 	// Support copying from res:// to user:// etc.
-	String from = ProjectSettings::get_singleton()->globalize_path(p_from);
-	String to = ProjectSettings::get_singleton()->globalize_path(p_to);
+	String from = AssetPathRegistry::is_asset_path(p_from) ? AssetPathRegistry::resolve(p_from) : p_from;
+	String to = AssetPathRegistry::is_asset_path(p_to) ? AssetPathRegistry::resolve(p_to) : p_to;
+	from = ProjectSettings::get_singleton()->globalize_path(from);
+	to = ProjectSettings::get_singleton()->globalize_path(to);
 	return d->copy(from, to, p_chmod_flags);
 }
 
 Error DirAccess::rename_absolute(const String &p_from, const String &p_to) {
 	Ref<DirAccess> d = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
-	String from = ProjectSettings::get_singleton()->globalize_path(p_from);
-	String to = ProjectSettings::get_singleton()->globalize_path(p_to);
+	String from = AssetPathRegistry::is_asset_path(p_from) ? AssetPathRegistry::resolve(p_from) : p_from;
+	String to = AssetPathRegistry::is_asset_path(p_to) ? AssetPathRegistry::resolve(p_to) : p_to;
+	from = ProjectSettings::get_singleton()->globalize_path(from);
+	to = ProjectSettings::get_singleton()->globalize_path(to);
 	return d->rename(from, to);
 }
 
 Error DirAccess::remove_absolute(const String &p_path) {
-	Ref<DirAccess> d = DirAccess::create_for_path(p_path);
-	return d->remove(p_path);
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+	Ref<DirAccess> d = DirAccess::create_for_path(path);
+	return d->remove(path);
 }
 
 Ref<DirAccess> DirAccess::create(AccessType p_access) {
@@ -565,8 +601,9 @@ Error DirAccess::copy_dir(const String &p_from, String p_to, int p_chmod_flags, 
 }
 
 bool DirAccess::exists(const String &p_dir) {
-	Ref<DirAccess> da = DirAccess::create_for_path(p_dir);
-	return da->change_dir(p_dir) == OK;
+	const String path = AssetPathRegistry::is_asset_path(p_dir) ? AssetPathRegistry::resolve(p_dir) : p_dir;
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	return da->change_dir(path) == OK;
 }
 
 PackedStringArray DirAccess::get_files() {

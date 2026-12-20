@@ -70,6 +70,7 @@ public:
 	Array get_declared_members(const String &p_name);
 	Dictionary get_class_enums(const String &p_name);
 	Vector<String> get_global_enum_names();
+	bool has_global_enum(const String &p_name);
 	Vector<String> get_global_enum_values(const String &p_name);
 
 	bool find_member(const String &p_class, const String &p_member, Dictionary &r_member, String &r_owner);

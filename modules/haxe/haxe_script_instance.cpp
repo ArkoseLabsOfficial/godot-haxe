@@ -34,6 +34,8 @@
 #include "haxe_project.h"
 #include "haxe_script.h"
 
+#include "scene/main/node.h"
+
 bool HaxeScriptInstance::initialize(HaxeLibrary *p_library, HaxeScript *p_script, Object *p_owner) {
 	ERR_FAIL_NULL_V(p_library, false);
 	ERR_FAIL_NULL_V(p_script, false);
@@ -59,10 +61,23 @@ bool HaxeScriptInstance::initialize(HaxeLibrary *p_library, HaxeScript *p_script
 	}
 
 	instance_created = true;
+
+	Ref<Script> base = script->get_base_script();
+	while (base.is_valid() && !base->is_class("GDScript")) {
+		base = base->get_base_script();
+	}
+	if (base.is_valid()) {
+		base_instance = base->instance_create(owner);
+	}
+
 	return true;
 }
 
 HaxeScriptInstance::~HaxeScriptInstance() {
+	if (base_instance != nullptr) {
+		memdelete(base_instance);
+		base_instance = nullptr;
+	}
 	if (library != nullptr) {
 		if (instance_created) {
 			library->destroy_instance(object_id);
@@ -116,12 +131,60 @@ bool HaxeScriptInstance::is_script_member(const StringName &p_name) const {
 	return find_script_member(script->get_class_info(), p_name, member);
 }
 
+void HaxeScriptInstance::initialize_node_fields() {
+	if (node_fields_initialized) {
+		return;
+	}
+	node_fields_initialized = true;
+	if (script.is_null() || library == nullptr) {
+		return;
+	}
+	Node *node = Object::cast_to<Node>(owner);
+	if (node == nullptr) {
+		return;
+	}
+
+	HashSet<String> assigned;
+	HashSet<String> visited;
+	HaxeClassInfo current = script->get_class_info();
+	while (true) {
+		for (const HaxeMemberInfo &member : current.variables) {
+			if (member.node_path.is_empty() || member.is_static || assigned.has(member.name)) {
+				continue;
+			}
+			assigned.insert(member.name);
+			Node *target = node->get_node_or_null(NodePath(member.node_path));
+			if (target == nullptr) {
+				ERR_PRINT(vformat("Haxe @:getNode(\"%s\") on '%s.%s': the node was not found under '%s'.", member.node_path, current.name, member.name, node->get_path()));
+				continue;
+			}
+			HxValueHolder holder;
+			hx_value_from_variant(Variant(target), holder);
+			const int result = library->set_field(object_id, member.name, &holder.value);
+			if (result != 0) {
+				last_error = library->get_last_error();
+				ERR_PRINT(vformat("Haxe @:getNode(\"%s\") on '%s.%s': the field could not be assigned. %s", member.node_path, current.name, member.name, last_error));
+				last_error = String();
+			}
+		}
+		if (current.base.is_empty() || visited.has(current.base)) {
+			break;
+		}
+		visited.insert(current.base);
+		HaxeClassInfo parent;
+		if (!HaxeProject::resolve_class_info_by_name(current.base, parent)) {
+			break;
+		}
+		current = parent;
+	}
+}
+
 bool HaxeScriptInstance::set(const StringName &p_name, const Variant &p_value) {
 	if (!instance_created || library == nullptr || script.is_null()) {
 		return false;
 	}
 	if (!is_script_member(p_name)) {
-		return false;
+		return base_instance != nullptr && base_instance->set(p_name, p_value);
 	}
 
 	HxValueHolder holder;
@@ -143,7 +206,7 @@ bool HaxeScriptInstance::get(const StringName &p_name, Variant &r_ret) const {
 		return false;
 	}
 	if (!is_script_member(p_name)) {
-		return false;
+		return base_instance != nullptr && base_instance->get(p_name, r_ret);
 	}
 
 	HxValue value = {};
@@ -173,11 +236,17 @@ void HaxeScriptInstance::get_property_list(List<PropertyInfo> *p_properties) con
 	if (script.is_valid()) {
 		script->get_script_property_list(p_properties);
 	}
+	if (base_instance != nullptr) {
+		base_instance->get_property_list(p_properties);
+	}
 }
 
 Variant::Type HaxeScriptInstance::get_property_type(const StringName &p_name, bool *r_is_valid) const {
 	const HaxeMemberInfo *member = script.is_valid() ? script->get_class_info().find_member(p_name) : nullptr;
 	if (member == nullptr) {
+		if (base_instance != nullptr) {
+			return base_instance->get_property_type(p_name, r_is_valid);
+		}
 		if (r_is_valid) {
 			*r_is_valid = false;
 		}
@@ -212,10 +281,16 @@ void HaxeScriptInstance::get_method_list(List<MethodInfo> *p_list) const {
 	if (script.is_valid()) {
 		script->get_inherited_script_method_list(p_list);
 	}
+	if (base_instance != nullptr) {
+		base_instance->get_method_list(p_list);
+	}
 }
 
 bool HaxeScriptInstance::has_method(const StringName &p_method) const {
-	return script.is_valid() && script->has_inherited_method(p_method);
+	if (script.is_valid() && script->has_inherited_method(p_method)) {
+		return true;
+	}
+	return base_instance != nullptr && base_instance->has_method(p_method);
 }
 
 Variant HaxeScriptInstance::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
@@ -224,10 +299,20 @@ Variant HaxeScriptInstance::callp(const StringName &p_method, const Variant **p_
 		r_error.error = Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL;
 		return Variant();
 	}
-	if (!script.is_valid() || !script->has_inherited_method(p_method)) {
+	if (p_method == SNAME("_ready")) {
+		initialize_node_fields();
+	}
+
+	const bool haxe_method = script.is_valid() && script->has_inherited_method(p_method);
+	if (!haxe_method || active_calls.has(p_method)) {
+		if (base_instance != nullptr) {
+			return base_instance->callp(p_method, p_args, p_argcount, r_error);
+		}
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
 		return Variant();
 	}
+
+	active_calls.push_back(p_method);
 
 	Vector<HxValueHolder> holders;
 	holders.resize(p_argcount);
@@ -241,12 +326,14 @@ Variant HaxeScriptInstance::callp(const StringName &p_method, const Variant **p_
 	HxValue result = {};
 	int status = library->invoke(object_id, p_method, p_argcount ? values.ptr() : nullptr, p_argcount, &result);
 	if (status == 1) {
+		active_calls.resize(active_calls.size() - 1);
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
 		return Variant();
 	}
 	if (status != 0) {
 		last_error = library->get_last_error();
 		report_failure(vformat("call %s()", p_method));
+		active_calls.resize(active_calls.size() - 1);
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
 		return Variant();
 	}
@@ -256,12 +343,16 @@ Variant HaxeScriptInstance::callp(const StringName &p_method, const Variant **p_
 		ret = Variant();
 	}
 	library->release_return();
+	active_calls.resize(active_calls.size() - 1);
 	return ret;
 }
 
 void HaxeScriptInstance::notification(int p_notification, bool p_reversed) {
 	if (!instance_created || library == nullptr) {
 		return;
+	}
+	if (p_notification == Node::NOTIFICATION_READY) {
+		initialize_node_fields();
 	}
 	if (p_notification == Object::NOTIFICATION_PREDELETE) {
 	}

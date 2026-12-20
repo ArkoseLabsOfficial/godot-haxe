@@ -48,6 +48,7 @@ struct HaxeFunctionInfo {
 	int line = 0;
 	bool is_static = false;
 	bool is_signal = false;
+	bool is_coroutine = false;
 	MethodInfo to_method_info() const;
 };
 
@@ -63,6 +64,7 @@ struct HaxeMemberInfo {
 	bool constant = false;
 	String group;
 	String subgroup;
+	String node_path;
 	String hint_string;
 	PropertyHint hint = PROPERTY_HINT_NONE;
 	PropertyInfo to_property_info() const;
@@ -74,6 +76,22 @@ struct HaxeSecondaryTypeInfo {
 	int line = 0;
 	bool is_abstract = false;
 	Vector<HaxeMemberInfo> members;
+	Vector<HaxeMemberInfo> variables;
+	Vector<HaxeFunctionInfo> functions;
+};
+
+struct HaxeEnumInfo {
+	String name;
+	int line = 0;
+	Vector<String> entries; // "NAME" or "NAME = value"
+};
+
+struct HaxeInnerClassInfo {
+	String name; // Haxe type name in the stub module.
+	String path; // Path inside the file: "Inner" or "Inner.Deep".
+	String declared_base;
+	int line = 0;
+	Vector<HaxeEnumInfo> enums;
 	Vector<HaxeMemberInfo> variables;
 	Vector<HaxeFunctionInfo> functions;
 };
@@ -94,8 +112,10 @@ struct HaxeClassInfo {
 	Vector<HaxeMemberInfo> members;
 	Vector<HaxeMemberInfo> variables;
 	Vector<HaxeFunctionInfo> functions;
+	Vector<HaxeEnumInfo> enums;
 	Vector<String> secondary_classes;
 	Vector<HaxeSecondaryTypeInfo> secondary_types;
+	Vector<HaxeInnerClassInfo> inner_classes; // GDScript inner classes only.
 	MethodInfo to_signal_method_info(const HaxeFunctionInfo &p_function) const;
 	const HaxeFunctionInfo *find_function(const String &p_name) const;
 	const HaxeMemberInfo *find_member(const String &p_name) const;

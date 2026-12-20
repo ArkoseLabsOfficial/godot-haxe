@@ -72,6 +72,7 @@ public:
 		String raw_output;
 		int exit_code = 0;
 		Vector<ScriptLanguage::ScriptError> errors;
+		Vector<ScriptLanguage::ScriptError> warnings;
 
 		static Result failed(const String &p_message) {
 			Result result;
@@ -172,6 +173,10 @@ public:
 
 	static String check_hxcpp_toolchain_integrity();
 
+	static String hxcpp_tool_problem();
+
+	static String ensure_hxcpp_tool();
+
 	static Vector<String> parse_extra_params(const String &p_contents);
 
 	static Vector<String> normalize_extra_arguments(const Vector<String> &p_arguments);
@@ -186,11 +191,12 @@ public:
 
 	static int read_toolchain_abi_version(const String &p_toolchain_dir);
 
+	static void parse_diagnostics(const String &p_output, const Vector<Pair<String, String>> &p_class_path_aliases, Result &r_result);
+
 private:
 	friend class HaxeBuildSession;
 
 	static String build_stamp(bool p_release, bool p_editor, const String &p_abi, const Options &p_options = Options());
-	static void parse_diagnostics(const String &p_output, const Vector<Pair<String, String>> &p_class_path_aliases, Result &r_result);
 	static String read_library_version(const String &p_library_dir, const String &p_requested);
 };
 

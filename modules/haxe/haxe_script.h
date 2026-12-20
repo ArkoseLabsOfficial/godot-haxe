@@ -41,11 +41,14 @@ class HaxeScript : public Script {
 	HaxeClassInfo class_info;
 	String native_base_type;
 	String load_error;
+	mutable Ref<Script> base_script;
+	mutable bool base_script_resolved = false;
 	bool reloading = false;
 	String export_signature;
 	bool template_package_pending = false;
 
 	void _apply_template_package(const String &p_path);
+	void _invalidate_base_script();
 
 #ifdef TOOLS_ENABLED
 	HashSet<PlaceHolderScriptInstance *> placeholders;

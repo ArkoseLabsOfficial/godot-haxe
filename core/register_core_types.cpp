@@ -45,6 +45,8 @@
 #include "core/input/input.h"
 #include "core/input/input_map.h"
 #include "core/input/shortcut.h"
+#include "core/io/asset_library.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
 #include "core/io/dtls_server.h"
@@ -97,6 +99,7 @@ static Ref<ResourceFormatLoaderBinary> resource_loader_binary;
 static Ref<ResourceFormatImporter> resource_format_importer;
 static Ref<ResourceFormatImporterSaver> resource_format_importer_saver;
 static Ref<ResourceFormatLoaderImage> resource_format_image;
+static Ref<ResourceFormatLoaderAssetLibrary> resource_format_asset_library;
 static Ref<TranslationLoaderPO> resource_format_po;
 static Ref<ResourceFormatSaverCrypto> resource_format_saver_crypto;
 static Ref<ResourceFormatLoaderCrypto> resource_format_loader_crypto;
@@ -114,6 +117,7 @@ static CoreBind::EngineDebugger *_engine_debugger = nullptr;
 
 static IP *ip = nullptr;
 static Time *_time = nullptr;
+static AssetLibrary *_asset_library = nullptr;
 
 static CoreBind::Geometry2D *_geometry_2d = nullptr;
 static CoreBind::Geometry3D *_geometry_3d = nullptr;
@@ -149,6 +153,8 @@ void register_core_types() {
 
 	GDREGISTER_CLASS(Time);
 	_time = memnew(Time);
+	GDREGISTER_CLASS(AssetLibrary);
+	_asset_library = memnew(AssetLibrary);
 	ResourceLoader::initialize();
 
 	Variant::register_types();
@@ -176,6 +182,9 @@ void register_core_types() {
 		resource_format_image.instantiate();
 		ResourceLoader::add_resource_format_loader(resource_format_image);
 	}
+
+	resource_format_asset_library.instantiate();
+	ResourceLoader::add_resource_format_loader(resource_format_asset_library, true);
 
 	GDREGISTER_ABSTRACT_CLASS(Script);
 	GDREGISTER_ABSTRACT_CLASS(ScriptLanguage);
@@ -366,6 +375,7 @@ void register_early_core_singletons() {
 	Engine::get_singleton()->add_singleton(Engine::Singleton("ProjectSettings", ProjectSettings::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("OS", CoreBind::OS::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Time", Time::get_singleton()));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("AssetLibrary", AssetLibrary::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("ClassDB", _classdb));
 }
 
@@ -443,6 +453,9 @@ void unregister_core_types() {
 		resource_format_image.unref();
 	}
 
+	ResourceLoader::remove_resource_format_loader(resource_format_asset_library);
+	resource_format_asset_library.unref();
+
 	ResourceSaver::remove_resource_format_saver(resource_saver_binary);
 	resource_saver_binary.unref();
 
@@ -485,6 +498,7 @@ void unregister_core_types() {
 
 	ClassDB::cleanup_defaults();
 	memdelete(_time);
+	memdelete(_asset_library);
 	ObjectDB::cleanup();
 
 	Variant::unregister_types();

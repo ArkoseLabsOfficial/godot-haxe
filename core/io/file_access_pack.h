@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/io/asset_path_registry.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_uid.h"
@@ -232,7 +233,8 @@ public:
 };
 
 int64_t PackedData::get_size(const String &p_path) {
-	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(p_path));
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(path));
 	if (!E) {
 		return -1; // File not found.
 	}
@@ -243,16 +245,18 @@ int64_t PackedData::get_size(const String &p_path) {
 }
 
 Ref<FileAccess> PackedData::try_open_path(const String &p_path, const Vector<uint8_t> &p_decryption_key) {
-	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(p_path));
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(path));
 	if (!E) {
 		return nullptr; // Not found.
 	}
 
-	return E->value.src->get_file(p_path, &E->value, p_decryption_key);
+	return E->value.src->get_file(path, &E->value, p_decryption_key);
 }
 
 bool PackedData::has_path(const String &p_path) {
-	return files.has(_get_simplified_path(p_path));
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+	return files.has(_get_simplified_path(path));
 }
 
 bool PackedData::has_directory(const String &p_path) {
@@ -307,8 +311,9 @@ public:
 };
 
 Ref<DirAccess> PackedData::try_open_directory(const String &p_path) {
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
 	Ref<DirAccess> da = memnew(DirAccessPack());
-	if (da->change_dir(p_path) != OK) {
+	if (da->change_dir(path) != OK) {
 		da = Ref<DirAccess>();
 	}
 	return da;

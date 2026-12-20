@@ -7,7 +7,7 @@ package godot;
 import hxgodot.Native;
 
 @:keep
-class Callable {
+class CallableImpl {
 	public function new() {
 		__initFields();
 	}
@@ -36,6 +36,24 @@ class Callable {
 		callable.closureId = hxgodot.Native.storeClosure(fn);
 		hxgodot.Native.attachClosureFinalizer(callable, callable.closureId);
 		return callable;
+	}
+
+	public static function fromAsyncFunction(fn:Dynamic):godot.Callable {
+		return fromFunction(function() {
+			return hxgodot.Coroutine.bridge(fn());
+		});
+	}
+
+	public static function fromAsyncFunction1(fn:Dynamic):godot.Callable {
+		return fromFunction(function(a:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a));
+		});
+	}
+
+	public static function fromAsyncFunction2(fn:Dynamic):godot.Callable {
+		return fromFunction(function(a:Dynamic, b:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a, b));
+		});
 	}
 
 	@:noCompletion inline function __initFields():Void {
@@ -144,5 +162,103 @@ class Callable {
 		var __args:Array<Dynamic> = [];
 		for (__item in __varArgs) __args.push(__item);
 		return cast Native.variantCall(this, "bind", __args);
+	}
+}
+
+@:forward
+@:forwardStatics
+abstract Callable(CallableImpl) {
+	inline public function new() {
+		this = new CallableImpl();
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction0(fn:Void->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function() {
+			return hxgodot.Coroutine.bridge(fn());
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction1(fn:(Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction2(fn:(Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction3(fn:(Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction4(fn:(Dynamic, Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2, a3));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction5(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic, a4:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2, a3, a4));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction6(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic, a4:Dynamic, a5:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2, a3, a4, a5));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction7(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic, a4:Dynamic, a5:Dynamic, a6:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2, a3, a4, a5, a6));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeAsyncFunction8(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->hxgodot.Future<Dynamic>):Callable {
+		return cast CallableImpl.fromFunction(function(a0:Dynamic, a1:Dynamic, a2:Dynamic, a3:Dynamic, a4:Dynamic, a5:Dynamic, a6:Dynamic, a7:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a0, a1, a2, a3, a4, a5, a6, a7));
+		});
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction0(fn:Void->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction1(fn:(Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction2(fn:(Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction3(fn:(Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction4(fn:(Dynamic, Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction5(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction6(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction7(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
+	}
+
+	@:noCompletion @:from static function fromHaxeFunction8(fn:(Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic, Dynamic)->Void):Callable {
+		return cast CallableImpl.fromFunction(fn);
 	}
 }

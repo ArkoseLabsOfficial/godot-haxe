@@ -31,6 +31,7 @@
 #include "editor_quick_open_dialog.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -476,7 +477,7 @@ QuickOpenResultContainer::QuickOpenResultContainer() {
 
 void QuickOpenResultContainer::_menu_option(int p_option) {
 	ERR_FAIL_COND(get_selected() == ResourceUID::INVALID_ID);
-	String selected_path = get_selected_path();
+	String selected_path = get_selected_resource_path();
 
 	switch (p_option) {
 		case FILE_SHOW_IN_FILESYSTEM: {
@@ -1075,11 +1076,20 @@ ResourceUID::ID QuickOpenResultContainer::get_selected() const {
 	return candidates[selection_index].uid;
 }
 
-String QuickOpenResultContainer::get_selected_path() const {
+String QuickOpenResultContainer::get_selected_resource_path() const {
 	ERR_FAIL_COND_V_MSG(has_nothing_selected(), "", "Tried to get selected file path, but nothing was selected.");
 	String path = ResourceUID::get_singleton()->get_id_path(candidates[selection_index].uid);
 	ERR_FAIL_COND_V_MSG(path.is_empty(), "", "Failed to get selected file path.");
 	return path;
+}
+
+String QuickOpenResultContainer::get_selected_path() const {
+	const String path = get_selected_resource_path();
+	if (path.is_empty()) {
+		return path;
+	}
+	const String localized = AssetPathRegistry::localize_preview_path(path);
+	return localized.is_empty() ? path : localized;
 }
 
 const Vector<StringName> &QuickOpenResultContainer::get_base_types() const {
@@ -1356,19 +1366,26 @@ void QuickOpenResultListItem::set_content(const QuickOpenResultCandidate &p_cand
 	thumbnail->set_texture(p_candidate.thumbnail);
 
 	String file_path = ResourceUID::get_singleton()->get_id_path(p_candidate.uid);
+	const String localized = AssetPathRegistry::localize_preview_path(file_path);
+	const bool has_preview_path = !localized.is_empty();
+	const String display_path = has_preview_path ? localized : file_path;
+	const String display_dir = has_preview_path ? AssetPathRegistry::localize_preview_path(file_path.get_base_dir()) : String();
 	name->set_text(file_path.get_file());
-	path->set_text(file_path.get_base_dir());
+	path->set_text(has_preview_path && !display_dir.is_empty() ? display_dir : file_path.get_base_dir());
 	name->reset_highlights();
 	path->reset_highlights();
 
 	if (p_highlight && p_candidate.result != nullptr) {
 		for (const FuzzyTokenMatch &match : p_candidate.result->token_matches) {
 			for (const Vector2i &interval : match.substrings) {
-				path->add_highlight(_get_path_interval(interval, p_candidate.result->dir_index));
+				if (!has_preview_path) {
+					path->add_highlight(_get_path_interval(interval, p_candidate.result->dir_index));
+				}
 				name->add_highlight(_get_name_interval(interval, p_candidate.result->dir_index));
 			}
 		}
 	}
+	path->set_tooltip_text(display_path);
 }
 
 void QuickOpenResultListItem::reset() {
@@ -1429,8 +1446,10 @@ void QuickOpenResultGridItem::set_content(const QuickOpenResultCandidate &p_cand
 	thumbnail->set_texture(p_candidate.thumbnail);
 
 	String file_path = ResourceUID::get_singleton()->get_id_path(p_candidate.uid);
+	const String localized = AssetPathRegistry::localize_preview_path(file_path);
+	const String display_path = localized.is_empty() ? file_path : localized;
 	name->set_text(file_path.get_file());
-	name->set_tooltip_text(file_path);
+	name->set_tooltip_text(display_path);
 	name->reset_highlights();
 
 	if (p_highlight && p_candidate.result != nullptr) {

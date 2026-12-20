@@ -49,10 +49,13 @@ public:
 
 	static bool template_declares_host_abi(const String &p_path);
 
+	virtual bool supports_platform(const Ref<EditorExportPlatform> &p_export_platform) const override;
+
 	virtual void _export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) override;
 	virtual void _export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) override;
 	virtual void _export_end() override;
 
 	virtual void _get_export_options(const Ref<EditorExportPlatform> &p_export_platform, List<EditorExportPlatform::ExportOption> *r_options) const override;
+	virtual Dictionary _get_export_options_overrides(const Ref<EditorExportPlatform> &p_export_platform) const override;
 	virtual String _get_export_option_warning(const Ref<EditorExportPlatform> &p_export_platform, const String &p_option_name) const override;
 };

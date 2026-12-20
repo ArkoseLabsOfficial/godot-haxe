@@ -98,6 +98,26 @@ SourceDirScope::~SourceDirScope() {
 	HaxeProject::invalidate();
 }
 
+SourceDirsScope::SourceDirsScope(const PackedStringArray &p_dirs) {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	had_setting = settings->has_setting(HaxeProject::SETTING_SOURCE_DIRS);
+	if (had_setting) {
+		previous = settings->get(HaxeProject::SETTING_SOURCE_DIRS);
+	}
+	settings->set(HaxeProject::SETTING_SOURCE_DIRS, p_dirs);
+	HaxeProject::invalidate();
+}
+
+SourceDirsScope::~SourceDirsScope() {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	if (had_setting) {
+		settings->set(HaxeProject::SETTING_SOURCE_DIRS, previous);
+	} else {
+		settings->clear(HaxeProject::SETTING_SOURCE_DIRS);
+	}
+	HaxeProject::invalidate();
+}
+
 HaxelibDirScope::HaxelibDirScope(const String &p_dir) {
 	ProjectSettings *settings = ProjectSettings::get_singleton();
 	had_setting = settings->has_setting(HaxeProject::SETTING_HAXELIB_DIR);

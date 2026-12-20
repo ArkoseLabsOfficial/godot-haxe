@@ -33,8 +33,11 @@
 #include "../haxe_build.h"
 #include "../haxe_language.h"
 #include "../haxe_project.h"
+#include "haxe_build_panel.h"
 #include "haxe_libraries_panel.h"
+#include "haxe_source_panel.h"
 
+#include "core/io/asset_library.h"
 #include "core/object/callable_mp.h"
 #include "core/templates/hash_set.h"
 #include "editor/editor_log.h"
@@ -46,7 +49,7 @@
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
 #include "scene/gui/label.h"
-#include "scene/gui/progress_bar.h"
+#include "scene/gui/popup_menu.h"
 #include "scene/gui/tab_container.h"
 #include "scene/gui/text_edit.h"
 #include "scene/main/timer.h"
@@ -108,68 +111,72 @@ Vector<String> run_feature_tags() {
 
 } //namespace
 
+bool HaxeAssetLibraryDebuggerPlugin::has_capture(const String &p_capture) const {
+	return p_capture == "asset_library";
+}
+
+bool HaxeAssetLibraryDebuggerPlugin::capture(const String &p_message, const Array &p_data, int p_session) {
+	return apply_capture(p_message, p_data);
+}
+
+bool HaxeAssetLibraryDebuggerPlugin::apply_capture(const String &p_message, const Array &p_data) {
+	AssetLibrary *library = AssetLibrary::get_singleton();
+	if (library == nullptr) {
+		return false;
+	}
+	if (p_message == "asset_library:register" && p_data.size() >= 4) {
+		const String name = p_data[0];
+		const Array paths = p_data[1];
+		Vector<String> base_paths;
+		for (int i = 0; i < paths.size(); i++) {
+			base_paths.push_back(paths[i]);
+		}
+		if (library->register_paths(name, base_paths, (bool)p_data[2], (bool)p_data[3]) == OK) {
+			return true;
+		}
+	}
+	if (p_message == "asset_library:unregister" && p_data.size() >= 1) {
+		library->unregister_path(p_data[0]);
+		return true;
+	}
+	return false;
+}
+
 HaxeEditorPlugin::HaxeEditorPlugin() {
 	set_process(false);
 
-	panel = memnew(VBoxContainer);
-	panel->set_name(TTRC("Haxe"));
-
-	HBoxContainer *toolbar = memnew(HBoxContainer);
-	panel->add_child(toolbar);
-
-	build_button = memnew(Button);
-	build_button->set_text(TTR("Build"));
-	build_button->set_tooltip_text(TTR("Compile the project for the editor."));
-	build_button->connect("pressed", callable_mp(this, &HaxeEditorPlugin::_build).bind(false));
-	toolbar->add_child(build_button);
-
-	rebuild_button = memnew(Button);
-	rebuild_button->set_text(TTR("Rebuild"));
-	rebuild_button->set_tooltip_text(TTR("Ignore the build stamp and compile everything."));
-	rebuild_button->connect("pressed", callable_mp(this, &HaxeEditorPlugin::_build).bind(true));
-	toolbar->add_child(rebuild_button);
-
-	libraries_button = memnew(Button);
-	libraries_button->set_text(TTR("Libraries"));
-	libraries_button->set_tooltip_text(TTR("Manage the Haxe libraries of this project."));
-	libraries_button->connect("pressed", callable_mp(this, &HaxeEditorPlugin::_open_libraries));
-	toolbar->add_child(libraries_button);
-
-	log_text = memnew(TextEdit);
-	log_text->set_editable(false);
-	log_text->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
-	log_text->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	log_text->set_text(TTR("No build output yet."));
-	panel->add_child(log_text);
-
-	status_label = memnew(Label);
-	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	status_label->set_text(TTR("Haxe is ready."));
-	panel->add_child(status_label);
-
-	progress = memnew(ProgressBar);
-	progress->set_visible(false);
-	progress->set_indeterminate(true);
-	progress->set_max(100);
-	panel->add_child(progress);
+	build_panel = memnew(HaxeBuildPanel);
+	build_panel->set_callbacks(
+			callable_mp(this, &HaxeEditorPlugin::_build).bind(false),
+			callable_mp(this, &HaxeEditorPlugin::_build).bind(true),
+			callable_mp(this, &HaxeEditorPlugin::_create_solution),
+			callable_mp(this, &HaxeEditorPlugin::_open_libraries));
+	build_panel->set_status_text(TTR("Haxe is ready."));
 
 	libraries_panel = memnew(HaxeLibrariesPanel);
+	source_panel = memnew(HaxeSourcePanel);
+
+	asset_library_debugger.instantiate();
 
 	poll_timer = memnew(Timer);
 	poll_timer->set_wait_time(0.4);
 	poll_timer->set_autostart(true);
 	poll_timer->connect("timeout", callable_mp(this, &HaxeEditorPlugin::_poll));
-	panel->add_child(poll_timer);
+	add_child(poll_timer);
 }
 
 HaxeEditorPlugin::~HaxeEditorPlugin() {
-	if (panel != nullptr) {
-		memdelete(panel);
-		panel = nullptr;
+	if (build_panel != nullptr) {
+		memdelete(build_panel);
+		build_panel = nullptr;
 	}
 	if (libraries_panel != nullptr) {
 		memdelete(libraries_panel);
 		libraries_panel = nullptr;
+	}
+	if (source_panel != nullptr) {
+		memdelete(source_panel);
+		source_panel = nullptr;
 	}
 }
 
@@ -180,41 +187,40 @@ String HaxeEditorPlugin::get_plugin_name() const {
 void HaxeEditorPlugin::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
-			add_tool_menu_item(TTR("Haxe: Build Project"), callable_mp(this, &HaxeEditorPlugin::_build).bind(false));
-			add_tool_menu_item(TTR("Haxe: Rebuild Project"), callable_mp(this, &HaxeEditorPlugin::_build).bind(true));
-			add_tool_menu_item(TTR("Haxe: Libraries..."), callable_mp(this, &HaxeEditorPlugin::_open_libraries));
-			add_control_to_bottom_panel(panel, TTR("Haxe"));
+			tool_submenu = memnew(PopupMenu);
+			tool_submenu->set_name("Haxe");
+			tool_submenu->add_item(TTR("Create Solution"), TOOL_MENU_CREATE_SOLUTION);
+			tool_submenu->add_item(TTR("Build Project"), TOOL_MENU_BUILD);
+			tool_submenu->add_item(TTR("Rebuild Project"), TOOL_MENU_REBUILD);
+			tool_submenu->add_separator();
+			tool_submenu->add_item(TTR("Libraries..."), TOOL_MENU_LIBRARIES);
+			tool_submenu->connect("id_pressed", callable_mp(this, &HaxeEditorPlugin::_tool_menu_pressed));
+			add_tool_submenu_item("Haxe", tool_submenu);
+			add_dock(build_panel);
+			add_debugger_plugin(asset_library_debugger);
 
-			ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
-			if (project_settings != nullptr) {
-				libraries_panel->set_name(TTRC("Haxelib"));
-				add_control_to_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, libraries_panel);
-				TabContainer *tabs = project_settings->get_tabs();
-				if (tabs != nullptr) {
-					int plugin_index = -1;
-					for (int i = 0; i < tabs->get_child_count(); i++) {
-						if (tabs->get_child(i)->is_class("EditorPluginSettings")) {
-							plugin_index = i;
-							break;
-						}
-					}
-					if (plugin_index >= 0) {
-						tabs->move_child(libraries_panel, plugin_index + 1);
-					}
-				}
+			_add_source_tab();
+			if (HaxeProject::has_solution()) {
+				_add_libraries_tab();
+				HaxeProject::sync_library_global_classes();
 			}
 
 			_update_status();
-
-			HaxeProject::sync_library_global_classes();
 		} break;
 
 		case NOTIFICATION_EXIT_TREE: {
-			remove_tool_menu_item(TTR("Haxe: Build Project"));
-			remove_tool_menu_item(TTR("Haxe: Rebuild Project"));
-			remove_tool_menu_item(TTR("Haxe: Libraries..."));
-			remove_control_from_bottom_panel(panel);
-			remove_control_from_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, libraries_panel);
+			remove_tool_menu_item("Haxe");
+			tool_submenu = nullptr;
+			remove_dock(build_panel);
+			remove_debugger_plugin(asset_library_debugger);
+			if (source_panel_added) {
+				remove_control_from_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, source_panel);
+				source_panel_added = false;
+			}
+			if (libraries_panel_added) {
+				remove_control_from_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, libraries_panel);
+				libraries_panel_added = false;
+			}
 		} break;
 	}
 }
@@ -229,6 +235,15 @@ bool HaxeEditorPlugin::_apply_build_result(const HaxeBuild::Result &p_result, St
 		message.kind = MESSAGE_ERROR;
 		build_messages.push_back(message);
 	}
+	for (const ScriptLanguage::ScriptError &warning : p_result.warnings) {
+		Message message;
+		message.path = normalize_path(warning.path);
+		message.line = warning.line > 0 ? warning.line : 1;
+		message.column = warning.column > 0 ? warning.column : 1;
+		message.text = warning.message;
+		message.kind = MESSAGE_WARNING;
+		build_messages.push_back(message);
+	}
 	if (!p_result.success && build_messages.is_empty()) {
 		Message message;
 		message.text = p_result.message.is_empty() ? TTR("The build failed.") : p_result.message;
@@ -238,14 +253,14 @@ bool HaxeEditorPlugin::_apply_build_result(const HaxeBuild::Result &p_result, St
 
 	if (p_result.success) {
 		if (p_result.up_to_date) {
-			status_label->set_text(TTR("Haxe build is up to date."));
+			build_panel->set_status_text(TTR("Haxe build is up to date."));
 		} else {
-			status_label->set_text(vformat(TTR("Haxe build finished: %s"), p_result.library_path));
+			build_panel->set_status_text(vformat(TTR("Haxe build finished: %s"), p_result.library_path));
 		}
 		HaxeProject::sync_library_global_classes();
 	} else {
 		r_error = p_result.message;
-		status_label->set_text(vformat(TTR("Haxe build failed: %s"), p_result.message));
+		build_panel->set_status_text(vformat(TTR("Haxe build failed: %s"), p_result.message));
 	}
 	_refresh_messages();
 	_update_build_log();
@@ -253,14 +268,16 @@ bool HaxeEditorPlugin::_apply_build_result(const HaxeBuild::Result &p_result, St
 }
 
 void HaxeEditorPlugin::_set_building(bool p_building) {
-	build_button->set_disabled(p_building);
-	rebuild_button->set_disabled(p_building);
-	libraries_button->set_disabled(p_building);
-	progress->set_visible(p_building);
+	build_panel->set_building(p_building);
 }
 
 void HaxeEditorPlugin::_build(bool p_force) {
-	make_bottom_panel_item_visible(panel);
+	build_panel->make_visible();
+
+	if (!HaxeProject::has_solution()) {
+		_show_status_error(TTR("No Haxe solution yet. Use Haxe: Create Solution first."));
+		return;
+	}
 
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
 	if (language == nullptr) {
@@ -275,19 +292,20 @@ void HaxeEditorPlugin::_build(bool p_force) {
 	toolchain_checked = true;
 	toolchain_problem = problem;
 	if (!problem.is_empty()) {
-		status_label->set_text(problem);
+		_show_status_error(problem);
 		return;
 	}
 
 	if (!language->start_build(false, true, p_force)) {
 		return;
 	}
-	_set_building(true);
-	progress->set_indeterminate(true);
-	status_label->set_text(TTR("Building the Haxe project..."));
+	_build_started(TTR("Building the Haxe project..."));
 }
 
 bool HaxeEditorPlugin::build() {
+	if (!HaxeProject::has_solution()) {
+		return true;
+	}
 	if (!HaxeProject::build_on_run()) {
 		return true;
 	}
@@ -304,14 +322,15 @@ bool HaxeEditorPlugin::build() {
 	toolchain_checked = true;
 	toolchain_problem = problem;
 	if (!problem.is_empty()) {
-		status_label->set_text(problem);
-		make_bottom_panel_item_visible(panel);
+		_show_status_error(problem);
 		return false;
 	}
 
 	build_messages.clear();
-	make_bottom_panel_item_visible(panel);
-	status_label->set_text(TTR("Building the Haxe project before running..."));
+	build_panel->make_visible();
+	build_panel->set_status_text(TTR("Building the Haxe project before running..."));
+	force_diagnostics_update = true;
+	_refresh_messages();
 	_update_build_log();
 
 	run_build_active = true;
@@ -356,13 +375,16 @@ bool HaxeEditorPlugin::build() {
 	bool success = _apply_build_result(result, error);
 	if (!success) {
 		ERR_PRINT(vformat("Haxe build failed, not running the project: %s", error));
-		make_bottom_panel_item_visible(panel);
+		build_panel->make_visible();
 	}
 	return success;
 }
 
 bool HaxeEditorPlugin::build_solutions() {
 	if (!Main::is_cmdline_tool()) {
+		return true;
+	}
+	if (!HaxeProject::has_solution()) {
 		return true;
 	}
 	String error;
@@ -379,7 +401,90 @@ bool HaxeEditorPlugin::build_solutions() {
 	return true;
 }
 
+void HaxeEditorPlugin::_add_source_tab() {
+	ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
+	if (project_settings == nullptr || source_panel_added) {
+		return;
+	}
+	source_panel->set_name(TTRC("Haxe"));
+	add_control_to_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, source_panel);
+	source_panel_added = true;
+	source_panel->refresh();
+	TabContainer *tabs = project_settings->get_tabs();
+	if (tabs != nullptr) {
+		int plugin_index = -1;
+		for (int i = 0; i < tabs->get_child_count(); i++) {
+			if (tabs->get_child(i)->is_class("EditorPluginSettings")) {
+				plugin_index = i;
+				break;
+			}
+		}
+		if (plugin_index >= 0) {
+			tabs->move_child(source_panel, plugin_index + 1);
+		}
+	}
+}
+
+void HaxeEditorPlugin::_add_libraries_tab() {
+	ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
+	if (project_settings == nullptr || libraries_panel_added) {
+		return;
+	}
+	libraries_panel->set_name(TTRC("Haxelib"));
+	add_control_to_container(CONTAINER_PROJECT_SETTING_TAB_RIGHT, libraries_panel);
+	libraries_panel_added = true;
+	TabContainer *tabs = project_settings->get_tabs();
+	if (tabs != nullptr) {
+		int plugin_index = -1;
+		for (int i = 0; i < tabs->get_child_count(); i++) {
+			if (tabs->get_child(i)->is_class("EditorPluginSettings")) {
+				plugin_index = i;
+				break;
+			}
+		}
+		if (plugin_index >= 0) {
+			tabs->move_child(libraries_panel, plugin_index + (source_panel_added ? 2 : 1));
+		}
+	}
+}
+
+void HaxeEditorPlugin::_tool_menu_pressed(int p_id) {
+	switch (p_id) {
+		case TOOL_MENU_CREATE_SOLUTION:
+			_create_solution();
+			break;
+		case TOOL_MENU_BUILD:
+			_build(false);
+			break;
+		case TOOL_MENU_REBUILD:
+			_build(true);
+			break;
+		case TOOL_MENU_LIBRARIES:
+			_open_libraries();
+			break;
+	}
+}
+
+void HaxeEditorPlugin::_create_solution() {
+	String error = HaxeProject::create_solution();
+	if (!error.is_empty()) {
+		ERR_PRINT(vformat("Cannot create the Haxe solution: %s", error));
+		_show_status_error(error);
+		return;
+	}
+	libraries_panel->refresh();
+	_add_source_tab();
+	source_panel->refresh();
+	_add_libraries_tab();
+	HaxeProject::sync_library_global_classes();
+	_update_status();
+}
+
 void HaxeEditorPlugin::_open_libraries() {
+	if (!HaxeProject::has_solution()) {
+		_show_status_error(TTR("No Haxe solution yet. Use Haxe: Create Solution first."));
+		return;
+	}
 	ProjectSettingsEditor *project_settings = ProjectSettingsEditor::get_singleton();
 	if (project_settings == nullptr) {
 		return;
@@ -428,6 +533,27 @@ void HaxeEditorPlugin::_report_to_output(const Message &p_message) {
 	log->add_message(text, p_message.kind == MESSAGE_WARNING ? EditorLog::MSG_TYPE_WARNING : EditorLog::MSG_TYPE_ERROR);
 }
 
+void HaxeEditorPlugin::_show_status_error(const String &p_message) {
+	build_panel->set_status_text(p_message);
+	Message message;
+	message.text = p_message;
+	message.kind = MESSAGE_ERROR;
+	build_messages.clear();
+	build_messages.push_back(message);
+	force_diagnostics_update = true;
+	_refresh_messages();
+	build_panel->make_visible();
+}
+
+void HaxeEditorPlugin::_build_started(const String &p_status) {
+	_set_building(true);
+	build_panel->set_status_text(p_status);
+	build_panel->set_output_text(String());
+	force_diagnostics_update = true;
+	_refresh_messages();
+	_update_build_log();
+}
+
 void HaxeEditorPlugin::_refresh_messages() {
 	Vector<Message> updated;
 	for (const Message &message : collect_build_messages()) {
@@ -447,6 +573,31 @@ void HaxeEditorPlugin::_refresh_messages() {
 		}
 		_report_to_output(message);
 	}
+
+	bool changed = force_diagnostics_update || updated.size() != messages.size();
+	if (!changed) {
+		for (int i = 0; i < updated.size(); i++) {
+			if (updated[i].path != messages[i].path || updated[i].line != messages[i].line || updated[i].column != messages[i].column || updated[i].text != messages[i].text || updated[i].kind != messages[i].kind) {
+				changed = true;
+				break;
+			}
+		}
+	}
+	if (changed) {
+		Vector<HaxeBuildPanel::Diagnostic> panel_diagnostics;
+		panel_diagnostics.reserve(updated.size());
+		for (const Message &message : updated) {
+			HaxeBuildPanel::Diagnostic diagnostic;
+			diagnostic.path = message.path;
+			diagnostic.line = message.line;
+			diagnostic.column = message.column;
+			diagnostic.text = message.text;
+			diagnostic.severity = message.kind == MESSAGE_WARNING ? HaxeBuildPanel::SEVERITY_WARNING : (message.kind == MESSAGE_INFO ? HaxeBuildPanel::SEVERITY_INFO : HaxeBuildPanel::SEVERITY_ERROR);
+			panel_diagnostics.push_back(diagnostic);
+		}
+		build_panel->set_diagnostics(panel_diagnostics);
+	}
+	force_diagnostics_update = false;
 	messages = updated;
 }
 
@@ -456,19 +607,25 @@ void HaxeEditorPlugin::_update_build_log() {
 	if (text.strip_edges().is_empty()) {
 		text = TTR("No build output yet.");
 	}
-	uint64_t hash = text.hash();
-	if (log_initialized && hash == log_hash) {
-		return;
-	}
-	log_initialized = true;
-	log_hash = hash;
-	log_text->set_text(text);
-	int last_line = MAX(0, log_text->get_line_count() - 1);
-	log_text->set_caret_line(last_line);
-	log_text->set_caret_column(log_text->get_line(last_line).length());
+	build_panel->set_output_text(text);
 }
 
 void HaxeEditorPlugin::_update_status() {
+	const bool has_solution = HaxeProject::has_solution();
+	if (tool_submenu != nullptr) {
+		const int index = tool_submenu->get_item_index(TOOL_MENU_CREATE_SOLUTION);
+		if (has_solution && index >= 0) {
+			tool_submenu->remove_item(index);
+		} else if (!has_solution && index < 0) {
+			tool_submenu->add_item(TTR("Create Solution"), TOOL_MENU_CREATE_SOLUTION);
+		}
+	}
+	if (!has_solution) {
+		build_panel->set_solution_available(false);
+		build_panel->set_status_text(TTR("No Haxe solution in this project. Use Haxe: Create Solution to add one."));
+		return;
+	}
+	build_panel->set_solution_available(true);
 	HaxeLanguage *language = HaxeLanguage::get_singleton();
 	String text;
 	if (toolchain_checked && !toolchain_problem.is_empty()) {
@@ -478,7 +635,7 @@ void HaxeEditorPlugin::_update_status() {
 	} else {
 		text = TTR("Haxe is ready.");
 	}
-	status_label->set_text(text);
+	build_panel->set_status_text(text);
 }
 
 void HaxeEditorPlugin::_poll() {
@@ -508,7 +665,7 @@ void HaxeEditorPlugin::_poll() {
 		}
 	}
 
-	if (!run_build_active && HaxeProject::reload_on_save()) {
+	if (!run_build_active && HaxeProject::has_solution() && HaxeProject::reload_on_save()) {
 		if (++reload_poll_counter >= 3) {
 			reload_poll_counter = 0;
 			if (language != nullptr && !language->has_build_session() && !HaxeProject::scan_sources().is_empty()) {
@@ -518,9 +675,7 @@ void HaxeEditorPlugin::_poll() {
 						const String problem = HaxeBuild::check_toolchain();
 						if (problem.is_empty() && language->start_build(false, true, false)) {
 							reload_build_active = true;
-							_set_building(true);
-							progress->set_indeterminate(true);
-							status_label->set_text(TTR("Rebuilding the Haxe project after a source change..."));
+							_build_started(TTR("Rebuilding the Haxe project after a source change..."));
 						} else if (!problem.is_empty()) {
 							reload_suppressed_stamp = stamp;
 						}
@@ -530,7 +685,9 @@ void HaxeEditorPlugin::_poll() {
 		}
 	}
 
-	_refresh_messages();
+	if (HaxeProject::has_solution()) {
+		_refresh_messages();
+	}
 	_update_build_log();
 	_update_status();
 }

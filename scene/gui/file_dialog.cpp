@@ -32,6 +32,7 @@
 #include "file_dialog.compat.inc"
 
 #include "core/config/project_settings.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
@@ -174,7 +175,7 @@ void FileDialog::_native_dialog_cb_with_options(bool p_ok, const Vector<String> 
 	_change_dir(f.get_base_dir());
 
 	if (mode == FILE_MODE_OPEN_FILES) {
-		emit_signal(SNAME("files_selected"), files);
+		emit_signal(SNAME("files_selected"), _canonicalize_path_list(files));
 	} else {
 		if (mode == FILE_MODE_SAVE_FILE) {
 			bool valid = false;
@@ -230,11 +231,11 @@ void FileDialog::_native_dialog_cb_with_options(bool p_ok, const Vector<String> 
 				String ext = flt.get_slicec(',', 0).strip_edges().get_extension();
 				f += "." + ext;
 			}
-			emit_signal(SNAME("file_selected"), f);
+			emit_signal(SNAME("file_selected"), _canonicalize_path(f));
 		} else if ((mode == FILE_MODE_OPEN_ANY || mode == FILE_MODE_OPEN_FILE) && dir_access->file_exists(f)) {
-			emit_signal(SNAME("file_selected"), f);
+			emit_signal(SNAME("file_selected"), _canonicalize_path(f));
 		} else if (mode == FILE_MODE_OPEN_ANY || mode == FILE_MODE_OPEN_DIR) {
-			emit_signal(SNAME("dir_selected"), f);
+			emit_signal(SNAME("dir_selected"), _canonicalize_path(f));
 		}
 	}
 }
@@ -350,11 +351,35 @@ void FileDialog::shortcut_input(const Ref<InputEvent> &p_event) {
 	}
 }
 
+String FileDialog::_canonicalize_path(const String &p_path) const {
+	const String localized = AssetPathRegistry::localize_preview_path(p_path);
+	return localized.is_empty() ? p_path : localized;
+}
+
+Vector<String> FileDialog::_canonicalize_path_list(const Vector<String> &p_paths) const {
+	Vector<String> result;
+	result.reserve(p_paths.size());
+	for (const String &path : p_paths) {
+		result.push_back(_canonicalize_path(path));
+	}
+	return result;
+}
+
+String FileDialog::_resolve_asset_path(const String &p_path) {
+	if (AssetPathRegistry::is_asset_path(p_path)) {
+		const String resolved = AssetPathRegistry::resolve(p_path);
+		if (!resolved.is_empty()) {
+			return resolved;
+		}
+	}
+	return p_path;
+}
+
 Vector<String> FileDialog::get_selected_files() const {
 	const String current_dir = dir_access->get_current_dir();
 	Vector<String> list;
 	for (int idx : file_list->get_selected_items()) {
-		list.push_back(current_dir.path_join(file_list->get_item_text(idx)));
+		list.push_back(_canonicalize_path(current_dir.path_join(file_list->get_item_text(idx))));
 	}
 	return list;
 }
@@ -421,7 +446,7 @@ void FileDialog::_save_confirm_pressed() {
 
 	String f = dir_access->get_current_dir().path_join(filename_edit->get_text());
 	hide();
-	emit_signal(SNAME("file_selected"), f);
+	emit_signal(SNAME("file_selected"), _canonicalize_path(f));
 }
 
 void FileDialog::_post_popup() {
@@ -462,7 +487,7 @@ void FileDialog::_action_pressed() {
 		if (!files.is_empty()) {
 			_save_to_recent();
 			hide();
-			emit_signal(SNAME("files_selected"), files);
+			emit_signal(SNAME("files_selected"), _canonicalize_path_list(files));
 		}
 		return;
 	}
@@ -476,7 +501,7 @@ void FileDialog::_action_pressed() {
 	if ((mode == FILE_MODE_OPEN_ANY || mode == FILE_MODE_OPEN_FILE) && (dir_access->file_exists(f) || dir_access->is_bundle(f))) {
 		_save_to_recent();
 		hide();
-		emit_signal(SNAME("file_selected"), f);
+		emit_signal(SNAME("file_selected"), _canonicalize_path(f));
 	} else if (mode == FILE_MODE_OPEN_ANY || mode == FILE_MODE_OPEN_DIR) {
 		String path = dir_access->get_current_dir();
 
@@ -491,7 +516,7 @@ void FileDialog::_action_pressed() {
 
 		_save_to_recent();
 		hide();
-		emit_signal(SNAME("dir_selected"), path);
+		emit_signal(SNAME("dir_selected"), _canonicalize_path(path));
 	}
 
 	if (mode == FILE_MODE_SAVE_FILE) {
@@ -553,7 +578,7 @@ void FileDialog::_action_pressed() {
 		} else {
 			_save_to_recent();
 			hide();
-			emit_signal(SNAME("file_selected"), f);
+			emit_signal(SNAME("file_selected"), _canonicalize_path(f));
 		}
 	}
 }
@@ -1315,14 +1340,15 @@ String FileDialog::get_current_file() const {
 }
 
 String FileDialog::get_current_path() const {
-	return full_dir.path_join(filename_edit->get_text());
+	return _canonicalize_path(full_dir.path_join(filename_edit->get_text()));
 }
 
 void FileDialog::set_current_dir(const String &p_dir) {
-	if (p_dir.is_relative_path()) {
+	const String dir = _resolve_asset_path(p_dir);
+	if (dir.is_relative_path()) {
 		dir_access->change_dir(OS::get_singleton()->get_resource_dir());
 	}
-	_change_dir(p_dir);
+	_change_dir(dir);
 
 	_push_history();
 }
@@ -1342,7 +1368,8 @@ void FileDialog::set_current_path(const String &p_path) {
 		return;
 	}
 
-	String path = OS::get_singleton()->expand_path(p_path);
+	String path = _resolve_asset_path(p_path);
+	path = OS::get_singleton()->expand_path(path);
 
 	int pos = MAX(path.rfind_char('/'), path.rfind_char('\\'));
 	if (pos == -1) {
@@ -1635,17 +1662,18 @@ void FileDialog::_select_drive(int p_idx) {
 }
 
 void FileDialog::_change_dir(const String &p_new_dir) {
-	if (access == ACCESS_RESOURCES && p_new_dir.begins_with("user://")) {
+	const String new_dir = _resolve_asset_path(p_new_dir);
+	if (access == ACCESS_RESOURCES && new_dir.begins_with("user://")) {
 		ERR_FAIL_MSG("Can't change to userdata folder when using ACCESS_RESOURCES.");
-	} else if (access == ACCESS_USERDATA && p_new_dir.begins_with("res://")) {
+	} else if (access == ACCESS_USERDATA && new_dir.begins_with("res://")) {
 		ERR_FAIL_MSG("Can't change to resources folder when using ACCESS_USERDATA.");
 	}
 
 	if (root_prefix.is_empty()) {
-		dir_access->change_dir(p_new_dir);
+		dir_access->change_dir(new_dir);
 	} else {
 		String old_dir = dir_access->get_current_dir();
-		dir_access->change_dir(p_new_dir);
+		dir_access->change_dir(new_dir);
 		if (!dir_access->get_current_dir().begins_with(root_prefix)) {
 			dir_access->change_dir(old_dir);
 			return;

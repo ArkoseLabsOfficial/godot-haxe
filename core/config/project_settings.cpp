@@ -31,6 +31,7 @@
 #include "project_settings.h"
 
 #include "core/input/input_map.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/compression.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
@@ -295,6 +296,10 @@ String ProjectSettings::globalize_path(const String &p_path) const {
 		return p_path.replace("user://", "");
 	}
 
+	const String resolved = AssetPathRegistry::resolve(p_path);
+	if (resolved != p_path) {
+		return globalize_path(resolved);
+	}
 	return p_path;
 }
 

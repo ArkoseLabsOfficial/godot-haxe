@@ -33,6 +33,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/file_access_compressed.h"
 #include "core/io/file_access_encrypted.h"
 #include "core/io/file_access_pack.h"
@@ -51,13 +52,35 @@ Ref<FileAccess> FileAccess::create(AccessType p_access) {
 	return ret;
 }
 
+static String _globalize_res_or_user_path(const String &p_path) {
+	if (p_path.begins_with("res://")) {
+		ProjectSettings *settings = ProjectSettings::get_singleton();
+		if (settings != nullptr) {
+			String resource_path = settings->get_resource_path();
+			if (!resource_path.is_empty()) {
+				return p_path.replace("res:/", resource_path);
+			}
+		}
+		return p_path.replace("res://", "");
+	}
+	if (p_path.begins_with("user://")) {
+		String data_dir = OS::get_singleton()->get_user_data_dir();
+		if (!data_dir.is_empty()) {
+			return p_path.replace("user:/", data_dir);
+		}
+		return p_path.replace("user://", "");
+	}
+	return p_path;
+}
+
 bool FileAccess::exists(const String &p_name) {
-	if (PackedData::get_singleton() && !PackedData::get_singleton()->is_disabled() && PackedData::get_singleton()->has_path(p_name)) {
+	const String path = AssetPathRegistry::is_asset_path(p_name) ? AssetPathRegistry::resolve(p_name) : p_name;
+	if (PackedData::get_singleton() && !PackedData::get_singleton()->is_disabled() && PackedData::get_singleton()->has_path(path)) {
 		return true;
 	}
 
 	// Using file_exists because it's faster than trying to open the file.
-	Ref<FileAccess> ret = create_for_path(p_name);
+	Ref<FileAccess> ret = create_for_path(path);
 	return ret->file_exists(p_name);
 }
 
@@ -66,12 +89,13 @@ void FileAccess::_set_access_type(AccessType p_access) {
 }
 
 Ref<FileAccess> FileAccess::create_for_path(const String &p_path) {
+	const String path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
 	Ref<FileAccess> ret;
-	if (p_path.begins_with("res://") || p_path.begins_with("uid://")) {
+	if (path.begins_with("res://") || path.begins_with("uid://")) {
 		ret = create(ACCESS_RESOURCES);
-	} else if (p_path.begins_with("user://")) {
+	} else if (path.begins_with("user://")) {
 		ret = create(ACCESS_USERDATA);
-	} else if (p_path.begins_with("pipe://")) {
+	} else if (path.begins_with("pipe://")) {
 		ret = create(ACCESS_PIPE);
 	} else {
 		ret = create(ACCESS_FILESYSTEM);
@@ -158,11 +182,13 @@ Error FileAccess::reopen(const String &p_path, int p_mode_flags) {
 }
 
 Ref<FileAccess> FileAccess::open(const String &p_path, int p_mode_flags, Error *r_error) {
+	const String resolved_path = AssetPathRegistry::is_asset_path(p_path) ? AssetPathRegistry::resolve(p_path) : p_path;
+
 	//try packed data first
 
 	Ref<FileAccess> ret;
 	if (!(p_mode_flags & WRITE) && !(p_mode_flags & SKIP_PACK) && PackedData::get_singleton() && !PackedData::get_singleton()->is_disabled()) {
-		ret = PackedData::get_singleton()->try_open_path(p_path);
+		ret = PackedData::get_singleton()->try_open_path(resolved_path);
 		if (ret.is_valid()) {
 			if (r_error) {
 				*r_error = OK;
@@ -171,7 +197,7 @@ Ref<FileAccess> FileAccess::open(const String &p_path, int p_mode_flags, Error *
 		}
 	}
 
-	ret = create_for_path(p_path);
+	ret = create_for_path(resolved_path);
 	Error err = ret->open_internal(p_path, p_mode_flags & ~SKIP_PACK);
 
 	if (r_error) {
@@ -255,6 +281,9 @@ String FileAccess::fix_path(const String &p_path) const {
 	// Helper used by file accesses that use a single filesystem.
 
 	String r_path = p_path.replace_char('\\', '/');
+	if (AssetPathRegistry::is_asset_path(r_path)) {
+		r_path = AssetPathRegistry::resolve(r_path);
+	}
 
 	switch (_access_type) {
 		case ACCESS_RESOURCES: {
@@ -268,23 +297,17 @@ String FileAccess::fix_path(const String &p_path) const {
 					}
 				}
 
-				if (r_path.begins_with("res://")) {
-					String resource_path = ProjectSettings::get_singleton()->get_resource_path();
-					if (!resource_path.is_empty()) {
-						return r_path.replace("res:/", resource_path);
-					}
-					return r_path.replace("res://", "");
+				if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+					return _globalize_res_or_user_path(r_path);
 				}
+
+				r_path = AssetPathRegistry::resolve(r_path);
 			}
 
 		} break;
 		case ACCESS_USERDATA: {
-			if (r_path.begins_with("user://")) {
-				String data_dir = OS::get_singleton()->get_user_data_dir();
-				if (!data_dir.is_empty()) {
-					return r_path.replace("user:/", data_dir);
-				}
-				return r_path.replace("user://", "");
+			if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+				return _globalize_res_or_user_path(r_path);
 			}
 
 		} break;
@@ -292,7 +315,10 @@ String FileAccess::fix_path(const String &p_path) const {
 			return r_path;
 		} break;
 		case ACCESS_FILESYSTEM: {
-			return r_path;
+			if (r_path.begins_with("res://") || r_path.begins_with("user://")) {
+				return _globalize_res_or_user_path(r_path);
+			}
+			return AssetPathRegistry::resolve(r_path);
 		} break;
 		case ACCESS_MAX:
 			break; // Can't happen, but silences warning

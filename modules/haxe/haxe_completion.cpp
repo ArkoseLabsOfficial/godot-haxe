@@ -55,6 +55,66 @@ bool is_blank(char32_t p_char) {
 	return p_char == ' ' || p_char == '\t' || p_char == '\r';
 }
 
+void collect_imports(const String &p_text, HashMap<String, String> &r_imports) {
+	const int length = p_text.length();
+	int i = 0;
+	while (i < length) {
+		const bool boundary = i == 0 || !is_ident_char(p_text[i - 1]);
+		if (boundary && p_text[i] == 'i' && p_text.substr(i, 6) == "import" && (i + 6 >= length || !is_ident_char(p_text[i + 6]))) {
+			int j = i + 6;
+			while (j < length && (p_text[j] == ' ' || p_text[j] == '\t')) {
+				j++;
+			}
+			const int start = j;
+			while (j < length && p_text[j] != ';' && p_text[j] != '\n') {
+				j++;
+			}
+			String statement = p_text.substr(start, j - start).strip_edges();
+			const int as_index = statement.find(" as ");
+			String fq = statement;
+			String alias;
+			if (as_index > 0) {
+				fq = statement.substr(0, as_index).strip_edges();
+				alias = statement.substr(as_index + 4).strip_edges();
+			}
+			if (!fq.is_empty() && !fq.contains("*") && !fq.ends_with(".")) {
+				const String short_name = alias.is_empty() ? fq.get_slice(".", fq.get_slice_count(".") - 1) : alias;
+				if (!short_name.is_empty()) {
+					r_imports[short_name] = fq;
+				}
+			}
+			i = j;
+			continue;
+		}
+		if (p_text[i] == '/' && i + 1 < length && p_text[i + 1] == '/') {
+			while (i < length && p_text[i] != '\n') {
+				i++;
+			}
+			continue;
+		}
+		if (p_text[i] == '/' && i + 1 < length && p_text[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < length && !(p_text[i] == '*' && p_text[i + 1] == '/')) {
+				i++;
+			}
+			i += 2;
+			continue;
+		}
+		if (p_text[i] == '"' || p_text[i] == '\'') {
+			const char32_t quote = p_text[i++];
+			while (i < length && p_text[i] != quote) {
+				if (p_text[i] == '\\') {
+					i++;
+				}
+				i++;
+			}
+			i++;
+			continue;
+		}
+		i++;
+	}
+}
+
 struct CompletionContext {
 	String text;
 	int caret = 0;
@@ -67,6 +127,7 @@ struct CompletionContext {
 	bool import_position = false;
 	String import_prefix;
 	Vector<String> receiver;
+	HashMap<String, String> imports;
 	bool metadata_position = false;
 	bool metadata_has_colon = false;
 };
@@ -168,6 +229,7 @@ bool analyze_code(const String &p_code, CompletionContext &r_context) {
 		return false;
 	}
 	r_context.text = strip_marker(p_code, r_context.caret, r_context.line, r_context.column);
+	collect_imports(r_context.text, r_context.imports);
 
 	int prefix_start = r_context.caret;
 	while (prefix_start > 0 && is_ident_char(p_code[prefix_start - 1])) {
@@ -239,6 +301,8 @@ struct ResolvedType {
 	bool std = false;
 	bool library = false;
 	bool gdscript = false;
+	bool enum_type = false;
+	String enum_name;
 	bool valid = false;
 };
 
@@ -360,6 +424,12 @@ ResolvedType classify_type(const String &p_type) {
 		result.valid = true;
 		return result;
 	}
+	if (gdscript->get_inner_type_info(name, info) || gdscript->get_inner_type_info(short_name, info)) {
+		result.name = info.name;
+		result.gdscript = true;
+		result.valid = true;
+		return result;
+	}
 	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 	if (name.contains(".") && stdlib->has_type(name)) {
 		result.name = name;
@@ -381,6 +451,13 @@ ResolvedType classify_type(const String &p_type) {
 	}
 	if (stdlib->has_type(short_name)) {
 		result.name = short_name;
+		result.std = true;
+		result.valid = true;
+		return result;
+	}
+	String std_fq_name;
+	if (stdlib->resolve_short_name(short_name, std_fq_name)) {
+		result.name = std_fq_name;
 		result.std = true;
 		result.valid = true;
 		return result;
@@ -612,7 +689,7 @@ ResolvedType resolve_member_type(const ResolvedType &p_owner, const String &p_me
 		} else if (p_owner.library) {
 			found = HaxeLibraryIndex::get_singleton()->get_type_info(p_owner.name, info);
 		} else if (p_owner.gdscript) {
-			found = HaxeGDScriptLibrary::get_singleton()->get_type_info(p_owner.name, info);
+			found = HaxeGDScriptLibrary::get_singleton()->get_type_info(p_owner.name, info) || HaxeGDScriptLibrary::get_singleton()->get_inner_type_info(p_owner.name, info);
 		} else {
 			found = HaxeStdLibrary::get_singleton()->get_type_info(p_owner.name, info);
 		}
@@ -626,6 +703,21 @@ ResolvedType resolve_member_type(const ResolvedType &p_owner, const String &p_me
 		const HaxeFunctionInfo *function = info.find_function(p_member);
 		if (function != nullptr) {
 			return classify_type(function->return_type);
+		}
+		for (const HaxeEnumInfo &enum_info : info.enums) {
+			if (enum_info.name == p_member) {
+				ResolvedType enums;
+				enums.name = p_owner.name;
+				enums.project = p_owner.project;
+				enums.bridge = p_owner.bridge;
+				enums.std = p_owner.std;
+				enums.library = p_owner.library;
+				enums.gdscript = p_owner.gdscript;
+				enums.enum_type = true;
+				enums.enum_name = enum_info.name;
+				enums.valid = true;
+				return enums;
+			}
 		}
 		if (!info.base.is_empty()) {
 			return resolve_member_type(classify_type(info.base), p_member, p_static);
@@ -831,6 +923,46 @@ void add_option(List<ScriptLanguage::CodeCompletionOption> *r_options, const Str
 	r_options->push_back(option);
 }
 
+bool find_gdscript_enum(const String &p_fq, HaxeEnumInfo &r_enum) {
+	const int dot = p_fq.rfind(".");
+	if (dot <= 0) {
+		return false;
+	}
+	const String owner = p_fq.substr(0, dot);
+	const String enum_name = p_fq.substr(dot + 1);
+	HaxeGDScriptLibrary *gdscript = HaxeGDScriptLibrary::get_singleton();
+	if (!gdscript->has_type(owner)) {
+		return false;
+	}
+	HaxeClassInfo info;
+	if (!gdscript->get_type_info(owner, info)) {
+		return false;
+	}
+	for (const HaxeEnumInfo &enum_info : info.enums) {
+		if (enum_info.name == enum_name) {
+			r_enum = enum_info;
+			return true;
+		}
+	}
+	return false;
+}
+
+void add_enum_entry_options(const CompletionContext &p_context, const HaxeEnumInfo &p_enum, HashSet<String> &r_seen, List<ScriptLanguage::CodeCompletionOption> *r_options) {
+	for (const String &entry : p_enum.entries) {
+		String name = entry;
+		int equals = name.find("=");
+		if (equals >= 0) {
+			name = name.substr(0, equals);
+		}
+		name = name.strip_edges();
+		if (name.is_empty() || name == "_" || r_seen.has(name) || !prefix_matches(name, p_context.prefix)) {
+			continue;
+		}
+		r_seen.insert(name);
+		add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_ENUM, ScriptLanguage::LOCATION_OTHER_USER_CODE);
+	}
+}
+
 void add_project_members(const CompletionContext &p_context, const HaxeClassInfo &p_info, bool p_include_static, bool p_include_instance, HashSet<String> &r_seen, List<ScriptLanguage::CodeCompletionOption> *r_options) {
 	for (const HaxeMemberInfo &member : p_info.variables) {
 		if (member.is_static ? !p_include_static : !p_include_instance) {
@@ -851,6 +983,52 @@ void add_project_members(const CompletionContext &p_context, const HaxeClassInfo
 		}
 		r_seen.insert(function.name);
 		add_option(r_options, function.name, function.name + "(", ScriptLanguage::CODE_COMPLETION_KIND_FUNCTION, ScriptLanguage::LOCATION_LOCAL);
+	}
+	if (p_include_static) {
+		for (const HaxeEnumInfo &enum_info : p_info.enums) {
+			if (r_seen.has(enum_info.name) || !prefix_matches(enum_info.name, p_context.prefix)) {
+				continue;
+			}
+			r_seen.insert(enum_info.name);
+			add_option(r_options, enum_info.name, enum_info.name, ScriptLanguage::CODE_COMPLETION_KIND_ENUM, ScriptLanguage::LOCATION_LOCAL);
+		}
+	}
+}
+
+void add_enum_values(const CompletionContext &p_context, const ResolvedType &p_owner, HashSet<String> &r_seen, List<ScriptLanguage::CodeCompletionOption> *r_options) {
+	HaxeClassInfo info;
+	bool found = false;
+	if (p_owner.project) {
+		found = HaxeProject::get_class_info_by_name(p_owner.name, info);
+	} else if (p_owner.bridge) {
+		found = find_bridge_class(p_owner.name, info);
+	} else if (p_owner.library) {
+		found = HaxeLibraryIndex::get_singleton()->get_type_info(p_owner.name, info);
+	} else if (p_owner.gdscript) {
+		found = HaxeGDScriptLibrary::get_singleton()->get_type_info(p_owner.name, info) || HaxeGDScriptLibrary::get_singleton()->get_inner_type_info(p_owner.name, info);
+	} else {
+		found = HaxeStdLibrary::get_singleton()->get_type_info(p_owner.name, info);
+	}
+	if (!found) {
+		return;
+	}
+	for (const HaxeEnumInfo &enum_info : info.enums) {
+		if (enum_info.name != p_owner.enum_name) {
+			continue;
+		}
+		for (const String &entry : enum_info.entries) {
+			String name = entry;
+			int equals = name.find("=");
+			if (equals >= 0) {
+				name = name.substr(0, equals);
+			}
+			name = name.strip_edges();
+			if (name.is_empty() || name == "_" || r_seen.has(name) || !prefix_matches(name, p_context.prefix)) {
+				continue;
+			}
+			r_seen.insert(name);
+			add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_ENUM, ScriptLanguage::LOCATION_LOCAL);
+		}
 	}
 }
 
@@ -916,6 +1094,10 @@ void add_engine_members(const CompletionContext &p_context, const String &p_clas
 }
 
 void add_member_options_seen(const CompletionContext &p_context, const ResolvedType &p_owner, bool p_include_static, bool p_include_instance, HashSet<String> &seen, List<ScriptLanguage::CodeCompletionOption> *r_options) {
+	if (p_owner.enum_type) {
+		add_enum_values(p_context, p_owner, seen, r_options);
+		return;
+	}
 	String current = p_owner.name;
 	bool project = p_owner.project;
 	bool std = p_owner.std;
@@ -1032,6 +1214,32 @@ void add_class_options(const CompletionContext &p_context, List<ScriptLanguage::
 			add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
 		}
 	}
+	for (const KeyValue<String, String> &entry : p_context.imports) {
+		if (entry.key.is_empty() || seen.has(entry.key) || !prefix_matches(entry.key, p_context.prefix)) {
+			continue;
+		}
+		HaxeClassInfo imported_info;
+		HaxeEnumInfo imported_enum;
+		const bool known = stdlib->has_type(entry.value) ||
+				HaxeProject::get_class_info_by_name(entry.value, imported_info) ||
+				libraries->has_type(entry.value) ||
+				find_gdscript_enum(entry.value, imported_enum);
+		if (!known) {
+			continue;
+		}
+		seen.insert(entry.key);
+		add_option(r_options, entry.key, entry.key, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER);
+	}
+}
+
+void add_imported_enum_values(const CompletionContext &p_context, List<ScriptLanguage::CodeCompletionOption> *r_options) {
+	HashSet<String> seen;
+	for (const KeyValue<String, String> &entry : p_context.imports) {
+		HaxeEnumInfo enum_info;
+		if (find_gdscript_enum(entry.value, enum_info)) {
+			add_enum_entry_options(p_context, enum_info, seen, r_options);
+		}
+	}
 }
 
 void add_import_options(const CompletionContext &p_context, List<ScriptLanguage::CodeCompletionOption> *r_options) {
@@ -1081,6 +1289,16 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 				}
 				seen.insert(root);
 				add_option(r_options, root, root, ScriptLanguage::CODE_COMPLETION_KIND_PLAIN_TEXT, ScriptLanguage::LOCATION_OTHER);
+			}
+		}
+		HaxeGDScriptLibrary *gdscript = HaxeGDScriptLibrary::get_singleton();
+		if (gdscript->ensure_indexed()) {
+			for (const String &name : gdscript->get_type_names()) {
+				if (seen.has(name) || !prefix_matches(name, p_context.prefix)) {
+					continue;
+				}
+				seen.insert(name);
+				add_option(r_options, name, name, ScriptLanguage::CODE_COMPLETION_KIND_CLASS, ScriptLanguage::LOCATION_OTHER_USER_CODE);
 			}
 		}
 		return;
@@ -1151,6 +1369,20 @@ void add_import_options(const CompletionContext &p_context, List<ScriptLanguage:
 		}
 	}
 
+	HaxeGDScriptLibrary *gdscript = HaxeGDScriptLibrary::get_singleton();
+	if (gdscript->has_type(package)) {
+		HaxeClassInfo gd_info;
+		if (gdscript->get_type_info(package, gd_info)) {
+			for (const HaxeEnumInfo &enum_info : gd_info.enums) {
+				if (seen.has(enum_info.name) || !prefix_matches(enum_info.name, p_context.prefix)) {
+					continue;
+				}
+				seen.insert(enum_info.name);
+				add_option(r_options, enum_info.name, enum_info.name, ScriptLanguage::CODE_COMPLETION_KIND_ENUM, ScriptLanguage::LOCATION_OTHER_USER_CODE);
+			}
+		}
+	}
+
 	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
 	if (stdlib->ensure_indexed()) {
 		for (const String &short_name : stdlib->get_package_types(package)) {
@@ -1213,6 +1445,7 @@ void add_metadata_options(const CompletionContext &p_context, List<ScriptLanguag
 		"export", "exported",
 		"exportDir", "exportEnum", "exportFile", "exportGroup",
 		"exportMultiline", "exportRange", "exportSubgroup",
+		"getNode", "get_node",
 		"gdGlobalClass", "gdSignal", "gdTool",
 		"globalClass",
 		"signal",
@@ -1644,6 +1877,7 @@ Error haxe_complete_code(const String &p_code, const String &p_path, Object *p_o
 
 	add_scope_options(context, p_path, r_options);
 	add_class_options(context, r_options);
+	add_imported_enum_values(context, r_options);
 	add_keyword_options(context, r_options);
 	r_force = !r_options->is_empty();
 	return OK;

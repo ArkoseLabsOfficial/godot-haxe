@@ -73,8 +73,12 @@ private:
 	Object *owner = nullptr;
 	int64_t object_id = 0;
 	bool instance_created = false;
+	bool node_fields_initialized = false;
+	ScriptInstance *base_instance = nullptr;
+	Vector<StringName> active_calls;
 	mutable String last_error;
 
 	bool is_script_member(const StringName &p_name) const;
+	void initialize_node_fields();
 	void report_failure(const String &p_context);
 };

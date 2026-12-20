@@ -48,6 +48,7 @@ public:
 	static bool is_ios_simulator_target(const String &p_abi);
 
 	static const char *SETTING_SOURCE_DIR;
+	static const char *SETTING_SOURCE_DIRS;
 	static const char *SETTING_HAXELIB_DIR;
 	static const char *SETTING_BUILD_DIR;
 	static const char *SETTING_HAXE_EXECUTABLE;
@@ -59,6 +60,7 @@ public:
 	static const char *SETTING_BUILD_ON_RUN;
 	static const char *SETTING_RELOAD_ON_SAVE;
 	static const char *SETTING_DEBUG_SYMBOLS;
+	static const char *SETTING_SOLUTION_ENABLED;
 
 	enum ExternalEditor {
 		EXTERNAL_EDITOR_NONE,
@@ -83,7 +85,15 @@ public:
 	static void register_project_settings();
 
 	static String get_project_root();
+	struct SourceDir {
+		String path; // Absolute.
+		bool enabled = true;
+	};
+
+	static Vector<SourceDir> get_source_directories();
+	static Vector<String> get_source_dirs();
 	static String get_source_dir();
+	static bool is_source_file(const String &p_path);
 	static String get_package_for_path(const String &p_path);
 	static String get_haxelib_dir();
 	static String get_build_dir();
@@ -109,6 +119,14 @@ public:
 	static bool build_on_run();
 	static bool reload_on_save();
 	static bool debug_symbols_enabled(bool p_release);
+
+	static String get_solution_path();
+	static String serialize_solution();
+	static Error write_solution_file();
+	static bool check_solution_file(String &r_error);
+	static bool has_solution();
+	static String create_solution();
+	static void invalidate_solution_cache();
 
 	static Error remove_directory(const String &p_path);
 	static void prune_directory(const String &p_root, int p_keep, const String &p_always_keep = String());

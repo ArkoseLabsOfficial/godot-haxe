@@ -30,7 +30,9 @@
 
 #include "haxe_project.h"
 
+#include "haxe_build.h"
 #include "haxe_elf.h"
+#include "haxe_gdscript.h"
 #include "haxe_library_index.h"
 #include "haxe_runtime.h"
 
@@ -51,6 +53,7 @@
 #endif
 
 const char *HaxeProject::SETTING_SOURCE_DIR = "haxe/source_directory";
+const char *HaxeProject::SETTING_SOURCE_DIRS = "haxe/source_dirs";
 const char *HaxeProject::SETTING_HAXELIB_DIR = "haxe/haxelib_directory";
 const char *HaxeProject::SETTING_BUILD_DIR = "haxe/build_directory";
 const char *HaxeProject::SETTING_HAXE_EXECUTABLE = "haxe/toolchain/haxe_executable";
@@ -62,6 +65,8 @@ const char *HaxeProject::SETTING_ALLOW_GLOBAL_HAXELIB = "haxe/haxelib/allow_glob
 const char *HaxeProject::SETTING_BUILD_ON_RUN = "haxe/build/build_on_run";
 const char *HaxeProject::SETTING_RELOAD_ON_SAVE = "haxe/build/reload_on_save";
 const char *HaxeProject::SETTING_DEBUG_SYMBOLS = "haxe/build/debug_symbols";
+const char *HaxeProject::SETTING_SOLUTION_ENABLED = "haxe/solution/enabled";
+
 const char *HaxeProject::SETTING_EXTERNAL_EDITOR = "haxe/editor/external_editor";
 const char *HaxeProject::SETTING_CUSTOM_EXEC_PATH = "haxe/editor/custom_exec_path";
 const char *HaxeProject::SETTING_CUSTOM_EXEC_ARGS = "haxe/editor/custom_exec_path_args";
@@ -189,54 +194,37 @@ void HaxeProject::prune_directory(const String &p_root, int p_keep, const String
 
 void HaxeProject::register_project_settings() {
 	ProjectSettings *settings = ProjectSettings::get_singleton();
-	if (!settings->has_setting(SETTING_SOURCE_DIR)) {
-		settings->set(SETTING_SOURCE_DIR, "source");
-	}
-	if (!settings->has_setting(SETTING_HAXELIB_DIR)) {
-		settings->set(SETTING_HAXELIB_DIR, "haxelib");
-	}
-	if (!settings->has_setting(SETTING_BUILD_DIR)) {
-		settings->set(SETTING_BUILD_DIR, ".godot/haxe");
-	}
-	if (!settings->has_setting(SETTING_HAXE_EXECUTABLE)) {
-		settings->set(SETTING_HAXE_EXECUTABLE, "haxe");
-	}
-	if (!settings->has_setting(SETTING_HAXELIB_EXECUTABLE)) {
-		settings->set(SETTING_HAXELIB_EXECUTABLE, "haxelib");
-	}
+
+	const auto register_setting = [settings](const char *p_name, const Variant &p_default) {
+		if (!settings->has_setting(p_name)) {
+			settings->set(p_name, p_default);
+		}
+		settings->set_initial_value(p_name, p_default);
+		settings->set_builtin_order(p_name);
+		settings->set_setting_protected(p_name);
+	};
+
 	static bool toolchain_hidden = false;
 	if (!toolchain_hidden) {
 		settings->add_hidden_prefix("haxe/toolchain/");
+		settings->add_hidden_prefix("haxe/solution/");
 		toolchain_hidden = true;
 	}
-	if (!settings->has_setting(SETTING_DEFINES)) {
-		settings->set(SETTING_DEFINES, PackedStringArray());
-	}
-	if (!settings->has_setting(SETTING_EXTRA_ARGS)) {
-		settings->set(SETTING_EXTRA_ARGS, PackedStringArray());
-	}
-	if (!settings->has_setting(SETTING_DCE)) {
-		settings->set(SETTING_DCE, "full");
-	}
-	if (!settings->has_setting(SETTING_ALLOW_GLOBAL_HAXELIB)) {
-		settings->set(SETTING_ALLOW_GLOBAL_HAXELIB, false);
-	}
-	if (!settings->has_setting(SETTING_BUILD_ON_RUN)) {
-		settings->set(SETTING_BUILD_ON_RUN, true);
-	}
-	if (!settings->has_setting(SETTING_RELOAD_ON_SAVE)) {
-		settings->set(SETTING_RELOAD_ON_SAVE, true);
-	}
-	if (!settings->has_setting(SETTING_DEBUG_SYMBOLS)) {
-		settings->set(SETTING_DEBUG_SYMBOLS, true);
-	}
 
-	for (const char *name : { SETTING_SOURCE_DIR, SETTING_HAXELIB_DIR, SETTING_BUILD_DIR,
-				 SETTING_HAXE_EXECUTABLE, SETTING_HAXELIB_EXECUTABLE, SETTING_DEFINES, SETTING_EXTRA_ARGS, SETTING_DCE,
-				 SETTING_ALLOW_GLOBAL_HAXELIB, SETTING_BUILD_ON_RUN, SETTING_RELOAD_ON_SAVE, SETTING_DEBUG_SYMBOLS }) {
-		settings->set_initial_value(name, settings->get(name));
-		settings->set_setting_protected(name);
-	}
+	register_setting(SETTING_SOURCE_DIR, String("source"));
+	register_setting(SETTING_SOURCE_DIRS, Array());
+	register_setting(SETTING_HAXELIB_DIR, String("haxelib"));
+	register_setting(SETTING_BUILD_DIR, String(".godot/haxe"));
+	register_setting(SETTING_HAXE_EXECUTABLE, String("haxe"));
+	register_setting(SETTING_HAXELIB_EXECUTABLE, String("haxelib"));
+	register_setting(SETTING_DEFINES, PackedStringArray());
+	register_setting(SETTING_EXTRA_ARGS, PackedStringArray());
+	register_setting(SETTING_DCE, String("full"));
+	register_setting(SETTING_ALLOW_GLOBAL_HAXELIB, false);
+	register_setting(SETTING_BUILD_ON_RUN, true);
+	register_setting(SETTING_RELOAD_ON_SAVE, true);
+	register_setting(SETTING_DEBUG_SYMBOLS, true);
+	register_setting(SETTING_SOLUTION_ENABLED, false);
 }
 
 static Vector<String> split_command_line(const String &p_text) {
@@ -422,21 +410,128 @@ String HaxeProject::get_project_root() {
 	return ProjectSettings::get_singleton()->globalize_path("res://").simplify_path();
 }
 
+static String absolute_source_entry(const String &p_entry) {
+	String entry = p_entry.strip_edges();
+	if (entry.is_empty()) {
+		return String();
+	}
+	if (entry.begins_with("res://") || entry.begins_with("user://")) {
+		ProjectSettings *settings = ProjectSettings::get_singleton();
+		return settings != nullptr ? settings->globalize_path(entry).simplify_path() : String();
+	}
+	if (entry.is_absolute_path()) {
+		return entry.simplify_path();
+	}
+	return HaxeProject::get_project_root().path_join(entry).simplify_path();
+}
+
+Vector<HaxeProject::SourceDir> HaxeProject::get_source_directories() {
+	Vector<SourceDir> dirs;
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	if (settings != nullptr && settings->has_setting(SETTING_SOURCE_DIRS)) {
+		const Variant value = settings->get(SETTING_SOURCE_DIRS);
+		Array entries;
+		if (value.get_type() == Variant::ARRAY) {
+			entries = value;
+		} else if (value.get_type() == Variant::PACKED_STRING_ARRAY) {
+			PackedStringArray legacy = value;
+			for (int i = 0; i < legacy.size(); i++) {
+				entries.push_back(legacy[i]);
+			}
+		}
+		for (int i = 0; i < entries.size(); i++) {
+			SourceDir dir;
+			const Variant entry = entries[i];
+			if (entry.get_type() == Variant::DICTIONARY) {
+				Dictionary dict = entry;
+				dir.path = dict.get("path", String());
+				dir.enabled = dict.get("enabled", true);
+			} else if (entry.get_type() == Variant::STRING || entry.get_type() == Variant::STRING_NAME) {
+				dir.path = entry;
+			} else {
+				continue;
+			}
+			const String absolute = absolute_source_entry(dir.path);
+			if (absolute.is_empty()) {
+				continue;
+			}
+			dir.path = absolute;
+			bool merged = false;
+			for (const SourceDir &other : dirs) {
+				if (other.path == absolute) {
+					merged = true;
+					break;
+				}
+			}
+			if (!merged) {
+				dirs.push_back(dir);
+			}
+		}
+	}
+	if (dirs.is_empty()) {
+		SourceDir legacy;
+		legacy.path = absolute_project_path(SETTING_SOURCE_DIR, "source");
+		legacy.enabled = true;
+		dirs.push_back(legacy);
+	}
+	return dirs;
+}
+
+Vector<String> HaxeProject::get_source_dirs() {
+	Vector<String> dirs;
+	for (const SourceDir &dir : get_source_directories()) {
+		if (dir.enabled && !dir.path.is_empty() && !dirs.has(dir.path)) {
+			dirs.push_back(dir.path);
+		}
+	}
+	return dirs;
+}
+
 String HaxeProject::get_source_dir() {
-	return absolute_project_path(SETTING_SOURCE_DIR, "source");
+	const Vector<String> dirs = get_source_dirs();
+	return dirs.is_empty() ? String() : dirs[0];
+}
+
+bool HaxeProject::is_source_file(const String &p_path) {
+	if (p_path.is_empty()) {
+		return false;
+	}
+	String path = p_path;
+	if (path.begins_with("res://") || path.begins_with("user://")) {
+		ProjectSettings *settings = ProjectSettings::get_singleton();
+		if (settings != nullptr) {
+			path = settings->globalize_path(path);
+		}
+	}
+	path = path.simplify_path();
+	for (const String &dir : get_source_dirs()) {
+		String root = dir;
+		while (root.length() > 1 && root.ends_with("/")) {
+			root = root.substr(0, root.length() - 1);
+		}
+		if (path == root || path.begins_with(root + "/")) {
+			return true;
+		}
+	}
+	return false;
 }
 
 String HaxeProject::get_package_for_path(const String &p_path) {
-	String source_dir = get_source_dir();
-	if (source_dir.is_empty() || p_path.is_empty()) {
+	if (p_path.is_empty()) {
 		return String();
 	}
 	String path = ProjectSettings::get_singleton()->globalize_path(p_path).simplify_path();
-	String root = source_dir.simplify_path();
-	while (root.length() > 1 && root.ends_with("/")) {
-		root = root.substr(0, root.length() - 1);
+	String root;
+	for (const String &source_dir : get_source_dirs()) {
+		String candidate = source_dir.simplify_path();
+		while (candidate.length() > 1 && candidate.ends_with("/")) {
+			candidate = candidate.substr(0, candidate.length() - 1);
+		}
+		if (path.begins_with(candidate + "/") && candidate.length() > root.length()) {
+			root = candidate;
+		}
 	}
-	if (!path.begins_with(root + "/")) {
+	if (root.is_empty()) {
 		return String();
 	}
 	String directory = path.substr(root.length() + 1).get_base_dir();
@@ -749,33 +844,8 @@ void HaxeProject::rebuild_index() {
 		previous = cache;
 	}
 
-	String source_dir = get_source_dir();
-	Vector<String> files;
-	if (DirAccess::dir_exists_absolute(source_dir)) {
-		Vector<String> pending;
-		pending.push_back(source_dir);
-		while (!pending.is_empty()) {
-			String directory = pending[pending.size() - 1];
-			pending.remove_at(pending.size() - 1);
-			Ref<DirAccess> dir = DirAccess::open(directory);
-			if (dir.is_null()) {
-				continue;
-			}
-			dir->list_dir_begin();
-			String name = dir->get_next();
-			while (!name.is_empty()) {
-				if (dir->current_is_dir()) {
-					if (!name.begins_with(".") && name != "haxelib" && name != "bin") {
-						pending.push_back(directory.path_join(name));
-					}
-				} else if (name.get_extension().to_lower() == "hx") {
-					files.push_back(directory.path_join(name));
-				}
-				name = dir->get_next();
-			}
-			dir->list_dir_end();
-		}
-
+	const Vector<String> files = scan_sources();
+	{
 		for (const String &file : files) {
 			CacheEntry entry;
 			entry.modified = file_modified_time(file);
@@ -1091,6 +1161,8 @@ static Dictionary member_to_dict(const HaxeMemberInfo &p_member) {
 	dict["subgroup"] = p_member.subgroup;
 	dict["hint_string"] = p_member.hint_string;
 	dict["hint"] = (int)p_member.hint;
+	dict["constant"] = p_member.constant;
+	dict["node_path"] = p_member.node_path;
 	return dict;
 }
 
@@ -1107,6 +1179,8 @@ static HaxeMemberInfo member_from_dict(const Dictionary &p_dict) {
 	member.subgroup = p_dict.get("subgroup", String());
 	member.hint_string = p_dict.get("hint_string", String());
 	member.hint = (PropertyHint)(int)p_dict.get("hint", 0);
+	member.constant = p_dict.get("constant", false);
+	member.node_path = p_dict.get("node_path", String());
 	return member;
 }
 
@@ -1118,6 +1192,7 @@ static Dictionary function_to_dict(const HaxeFunctionInfo &p_function) {
 		Dictionary argument_dict;
 		argument_dict["name"] = argument.name;
 		argument_dict["type"] = argument.type;
+		argument_dict["optional"] = argument.optional;
 		arguments.push_back(argument_dict);
 	}
 	dict["arguments"] = arguments;
@@ -1125,6 +1200,7 @@ static Dictionary function_to_dict(const HaxeFunctionInfo &p_function) {
 	dict["line"] = p_function.line;
 	dict["is_static"] = p_function.is_static;
 	dict["is_signal"] = p_function.is_signal;
+	dict["is_coroutine"] = p_function.is_coroutine;
 	return dict;
 }
 
@@ -1137,12 +1213,14 @@ static HaxeFunctionInfo function_from_dict(const Dictionary &p_dict) {
 		HaxeArgumentInfo argument;
 		argument.name = argument_dict.get("name", String());
 		argument.type = argument_dict.get("type", String());
+		argument.optional = argument_dict.get("optional", false);
 		function.arguments.push_back(argument);
 	}
 	function.return_type = p_dict.get("return_type", String());
 	function.line = p_dict.get("line", 0);
 	function.is_static = p_dict.get("is_static", false);
 	function.is_signal = p_dict.get("is_signal", false);
+	function.is_coroutine = p_dict.get("is_coroutine", false);
 	return function;
 }
 
@@ -1489,6 +1567,10 @@ String HaxeProject::resolve_native_base(const HaxeClassInfo &p_info) {
 		if (ClassDB::class_exists(StringName(clean))) {
 			return clean;
 		}
+		HaxeGDScriptEntry gdscript_entry;
+		if (HaxeGDScriptLibrary::get_singleton()->get_entry(clean, gdscript_entry) && !gdscript_entry.native_base.is_empty()) {
+			return gdscript_entry.native_base;
+		}
 		HaxeClassInfo parent;
 		if (!resolve_class_info_by_name(base, parent) && !resolve_class_info_by_name(clean, parent)) {
 			return String();
@@ -1629,32 +1711,38 @@ Vector<HaxeProject::NativeLibrary> HaxeProject::resolve_native_libraries(const S
 
 Vector<String> HaxeProject::scan_sources() {
 	Vector<String> files;
-	String source_dir = get_source_dir();
-	if (!DirAccess::dir_exists_absolute(source_dir)) {
-		return files;
-	}
-	Vector<String> pending;
-	pending.push_back(source_dir);
-	while (!pending.is_empty()) {
-		String directory = pending[pending.size() - 1];
-		pending.remove_at(pending.size() - 1);
-		Ref<DirAccess> dir = DirAccess::open(directory);
-		if (dir.is_null()) {
+	HashSet<String> seen;
+	for (const String &source_dir : get_source_dirs()) {
+		if (!DirAccess::dir_exists_absolute(source_dir)) {
 			continue;
 		}
-		dir->list_dir_begin();
-		String name = dir->get_next();
-		while (!name.is_empty()) {
-			if (dir->current_is_dir()) {
-				if (!name.begins_with(".") && name != "haxelib" && name != "bin") {
-					pending.push_back(directory.path_join(name));
-				}
-			} else if (name.get_extension().to_lower() == "hx") {
-				files.push_back(directory.path_join(name));
+		Vector<String> pending;
+		pending.push_back(source_dir);
+		while (!pending.is_empty()) {
+			String directory = pending[pending.size() - 1];
+			pending.remove_at(pending.size() - 1);
+			Ref<DirAccess> dir = DirAccess::open(directory);
+			if (dir.is_null()) {
+				continue;
 			}
-			name = dir->get_next();
+			dir->list_dir_begin();
+			String name = dir->get_next();
+			while (!name.is_empty()) {
+				if (dir->current_is_dir()) {
+					if (!name.begins_with(".") && name != "haxelib" && name != "bin") {
+						pending.push_back(directory.path_join(name));
+					}
+				} else if (name.get_extension().to_lower() == "hx") {
+					const String path = directory.path_join(name);
+					if (!seen.has(path)) {
+						seen.insert(path);
+						files.push_back(path);
+					}
+				}
+				name = dir->get_next();
+			}
+			dir->list_dir_end();
 		}
-		dir->list_dir_end();
 	}
 	files.sort();
 	return files;
@@ -1662,6 +1750,97 @@ Vector<String> HaxeProject::scan_sources() {
 
 String HaxeProject::get_manifest_path() {
 	return get_project_root().path_join("haxe.json");
+}
+
+String HaxeProject::get_solution_path() {
+	return get_project_root().path_join(get_library_base_name() + ".hxml");
+}
+
+static String solution_relative_path(const String &p_path) {
+	String root = HaxeProject::get_project_root().replace_char('\\', '/').simplify_path();
+	if (root.ends_with("/")) {
+		root = root.substr(0, root.length() - 1);
+	}
+	String path = p_path.replace_char('\\', '/').simplify_path();
+	if (path == root) {
+		return ".";
+	}
+	if (path.begins_with(root + "/")) {
+		return path.substr(root.length() + 1);
+	}
+	return path;
+}
+
+String HaxeProject::serialize_solution() {
+	List<String> arguments;
+	for (const String &source_dir : get_source_dirs()) {
+		arguments.push_back("-cp");
+		arguments.push_back(solution_relative_path(source_dir));
+	}
+	arguments.push_back("-dce");
+	arguments.push_back(get_dce());
+	for (const String &define : get_defines()) {
+		arguments.push_back("-D");
+		arguments.push_back(define);
+	}
+	for (const String &argument : HaxeBuild::normalize_extra_arguments(get_extra_args())) {
+		arguments.push_back(argument);
+	}
+
+	String project_name = GLOBAL_GET("application/config/name");
+	if (project_name.is_empty()) {
+		project_name = get_project_root().get_file();
+	}
+	String text = "# Haxe solution for project \"" + project_name + "\".\n";
+	text += "# Generated by Godot's Haxe module. The editor adds the engine stdlib,\n";
+	text += "# resolved libraries, generated entry point and target when it builds.\n";
+	text += HaxeBuild::serialize_hxml_arguments(arguments);
+	return text;
+}
+
+Error HaxeProject::write_solution_file() {
+	const String path = get_solution_path();
+	const String contents = serialize_solution();
+	if (FileAccess::exists(path)) {
+		Ref<FileAccess> existing = FileAccess::open(path, FileAccess::READ);
+		if (existing.is_valid() && existing->get_as_utf8_string() == contents) {
+			return OK;
+		}
+	}
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+	if (file.is_null()) {
+		return ERR_CANT_CREATE;
+	}
+	file->store_string(contents);
+	return OK;
+}
+
+bool HaxeProject::check_solution_file(String &r_error) {
+	r_error = String();
+	const String path = get_solution_path();
+	if (!FileAccess::exists(path)) {
+		r_error = vformat("No Haxe solution file was found at '%s'. Run Haxe: Create Solution to create it.", path);
+		return false;
+	}
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::READ);
+	if (file.is_null()) {
+		r_error = vformat("Cannot read the Haxe solution file '%s'.", path);
+		return false;
+	}
+	const String contents = file->get_as_utf8_string();
+	bool has_option = false;
+	for (const String &raw_line : contents.split("\n")) {
+		const String line = raw_line.strip_edges();
+		if (!line.is_empty() && !line.begins_with("#")) {
+			has_option = true;
+			break;
+		}
+	}
+	if (!has_option) {
+		r_error = vformat("The Haxe solution file '%s' is empty or contains only comments. Run Haxe: Create Solution to regenerate it.", path);
+		return false;
+	}
+	return true;
 }
 
 Error HaxeProject::load_manifest(Vector<Dependency> &r_dependencies, String &r_error) {
@@ -1811,5 +1990,30 @@ String HaxeProject::initialize_project() {
 		}
 	}
 
+	Error solution_error = write_solution_file();
+	if (solution_error != OK) {
+		return vformat("Cannot write the Haxe solution file %s.", get_solution_path());
+	}
+
+	return String();
+}
+
+bool HaxeProject::has_solution() {
+	return FileAccess::exists(get_solution_path());
+}
+
+void HaxeProject::invalidate_solution_cache() {
+}
+
+String HaxeProject::create_solution() {
+	String error = initialize_project();
+	if (!error.is_empty()) {
+		return error;
+	}
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	if (settings != nullptr) {
+		settings->set(SETTING_SOLUTION_ENABLED, true);
+		settings->save();
+	}
 	return String();
 }

@@ -47,6 +47,8 @@ class HaxeStdLibrary {
 	String error;
 	HashMap<String, String> file_of_type;
 	HashSet<String> top_level_types;
+	HashMap<String, String> short_types;
+	HashSet<String> ambiguous_short_types;
 	Vector<String> type_names;
 	HashSet<String> packages;
 	HashMap<String, HaxeClassInfo> parsed;
@@ -63,6 +65,7 @@ public:
 	String get_std_dir() const;
 
 	bool has_type(const String &p_name) const;
+	bool resolve_short_name(const String &p_short_name, String &r_fq_name);
 	const Vector<String> &get_type_names() const;
 
 	bool get_type_info(const String &p_name, HaxeClassInfo &r_info);

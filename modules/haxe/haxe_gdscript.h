@@ -32,6 +32,7 @@
 
 #include "haxe_source.h"
 
+#include "core/object/script_language.h"
 #include "core/os/mutex.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
@@ -55,6 +56,11 @@ class HaxeGDScriptLibrary {
 	String signature;
 	HashMap<String, HaxeGDScriptEntry> entries;
 	Vector<String> names;
+	HashMap<uint64_t, String> inner_class_names;
+	HashMap<String, HaxeClassInfo> inner_types;
+	bool inner_types_built = false;
+
+	void build_inner_types();
 
 	void index();
 	bool resolve_entry(const String &p_name, HaxeGDScriptEntry &r_entry) const;
@@ -69,6 +75,10 @@ public:
 	bool get_type_info(const String &p_name, HaxeClassInfo &r_info);
 	bool get_entry(const String &p_name, HaxeGDScriptEntry &r_entry);
 	const Vector<String> &get_type_names();
+
+	String get_inner_class_name(const Ref<Script> &p_script);
+
+	bool get_inner_type_info(const String &p_name, HaxeClassInfo &r_info);
 
 	Error generate_stubs(const String &p_dir, String &r_error);
 

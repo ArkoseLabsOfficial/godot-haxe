@@ -191,6 +191,21 @@ void HaxeStdLibrary::add_type(const String &p_fq_name, const String &p_path, boo
 		packages.insert(package);
 		separator = package.rfind(".");
 	}
+
+	String short_name = p_fq_name;
+	int short_separator = short_name.rfind(".");
+	if (short_separator > 0) {
+		short_name = short_name.substr(short_separator + 1);
+	}
+	if (!short_name.is_empty() && !ambiguous_short_types.has(short_name)) {
+		const String *existing = short_types.getptr(short_name);
+		if (existing == nullptr) {
+			short_types[short_name] = p_fq_name;
+		} else if (*existing != p_fq_name) {
+			short_types.erase(short_name);
+			ambiguous_short_types.insert(short_name);
+		}
+	}
 }
 
 bool HaxeStdLibrary::ensure_indexed() {
@@ -217,6 +232,22 @@ bool HaxeStdLibrary::has_type(const String &p_name) const {
 		return file_of_type.has(p_name);
 	}
 	return top_level_types.has(p_name);
+}
+
+bool HaxeStdLibrary::resolve_short_name(const String &p_short_name, String &r_fq_name) {
+	if (p_short_name.is_empty() || p_short_name.contains(".")) {
+		return false;
+	}
+	if (!ensure_indexed()) {
+		return false;
+	}
+	MutexLock lock(mutex);
+	const String *found = short_types.getptr(p_short_name);
+	if (found == nullptr) {
+		return false;
+	}
+	r_fq_name = *found;
+	return true;
 }
 
 const Vector<String> &HaxeStdLibrary::get_type_names() const {

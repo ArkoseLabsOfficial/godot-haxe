@@ -30,6 +30,7 @@
 
 #include "haxe_script.h"
 
+#include "haxe_gdscript.h"
 #include "haxe_language.h"
 #include "haxe_project.h"
 #include "haxe_script_instance.h"
@@ -140,7 +141,13 @@ void HaxeScript::_apply_template_package(const String &p_path) {
 	}
 }
 
+void HaxeScript::_invalidate_base_script() {
+	base_script_resolved = false;
+	base_script = Ref<Script>();
+}
+
 Error HaxeScript::load_source_code(const String &p_path) {
+	_invalidate_base_script();
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ);
 	if (file.is_null()) {
 		load_error = vformat("Cannot open Haxe script '%s'.", p_path);
@@ -190,6 +197,7 @@ Error HaxeScript::load_source_code(const String &p_path) {
 }
 
 void HaxeScript::set_source_code(const String &p_code) {
+	_invalidate_base_script();
 	source_code = p_code;
 	parse_haxe_source(source_code, get_path(), class_info);
 	native_base_type = HaxeProject::resolve_native_base(class_info);
@@ -254,19 +262,25 @@ bool HaxeScript::can_instantiate() const {
 }
 
 Ref<Script> HaxeScript::get_base_script() const {
-	if (class_info.base.is_empty()) {
-		return Ref<Script>();
+	if (!base_script_resolved) {
+		base_script_resolved = true;
+		base_script = Ref<Script>();
+		if (!class_info.base.is_empty()) {
+			HaxeGDScriptEntry gdscript_entry;
+			if (HaxeGDScriptLibrary::get_singleton()->get_entry(class_info.base, gdscript_entry) && !gdscript_entry.path.is_empty()) {
+				base_script = ResourceLoader::load(gdscript_entry.path, "Script");
+			} else {
+				HaxeClassInfo parent;
+				String parent_path;
+				bool from_library = false;
+				if (HaxeProject::resolve_class_info_by_name(class_info.base, parent, &parent_path, &from_library) &&
+						parent_path != get_path() && !from_library) {
+					base_script = ResourceLoader::load(parent_path, "Script");
+				}
+			}
+		}
 	}
-	HaxeClassInfo parent;
-	String parent_path;
-	bool from_library = false;
-	if (!HaxeProject::resolve_class_info_by_name(class_info.base, parent, &parent_path, &from_library)) {
-		return Ref<Script>();
-	}
-	if (parent_path == get_path() || from_library) {
-		return Ref<Script>();
-	}
-	return ResourceLoader::load(parent_path, "Script");
+	return base_script;
 }
 
 StringName HaxeScript::get_global_name() const {
@@ -277,25 +291,23 @@ StringName HaxeScript::get_global_name() const {
 }
 
 bool HaxeScript::inherits_script(const Ref<Script> &p_script) const {
-	Ref<HaxeScript> other = p_script;
-	if (other.is_null()) {
+	if (p_script.is_null()) {
 		return false;
 	}
-	String base = class_info.base;
-	HashSet<String> visited;
-	while (!base.is_empty()) {
-		if (base == other->class_info.fq_name || base == other->class_info.name) {
+	if (p_script.ptr() == this) {
+		return true;
+	}
+	Ref<Script> base = get_base_script();
+	HashSet<Script *> visited;
+	while (base.is_valid()) {
+		if (base == p_script) {
 			return true;
 		}
-		if (visited.has(base)) {
+		if (visited.has(base.ptr())) {
 			return false;
 		}
-		visited.insert(base);
-		HaxeClassInfo parent;
-		if (!HaxeProject::resolve_class_info_by_name(base, parent)) {
-			return false;
-		}
-		base = parent.base;
+		visited.insert(base.ptr());
+		base = base->get_base_script();
 	}
 	return false;
 }
@@ -317,8 +329,8 @@ ScriptInstance *HaxeScript::instance_create(Object *p_this) {
 		return nullptr;
 	}
 	if (!library->has_class(class_info.fq_name)) {
-		ERR_PRINT(vformat("Haxe class '%s' is missing from the compiled library. Rebuild the project. Classes are compiled from the configured source directory (%s).",
-				class_info.fq_name, HaxeProject::get_source_dir()));
+		ERR_PRINT(vformat("Haxe class '%s' is missing from the compiled library. Rebuild the project. Classes are compiled from the configured source directories (%s).",
+				class_info.fq_name, String(", ").join(HaxeProject::get_source_dirs())));
 		return nullptr;
 	}
 	HaxeScriptInstance *instance = memnew(HaxeScriptInstance);

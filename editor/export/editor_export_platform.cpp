@@ -1373,6 +1373,16 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 	// Ignore import files, since these are automatically added to the jar later with the resources
 	_edit_filter_list(paths, String("*.import"), true);
 
+	Vector<String> preview_files;
+	for (const String &path : paths) {
+		if (path == "res://directories" || path.begins_with("res://directories/")) {
+			preview_files.push_back(path);
+		}
+	}
+	for (const String &path : preview_files) {
+		paths.erase(path);
+	}
+
 	// Get encryption filters.
 	bool enc_pck = p_preset->get_enc_pck();
 	Vector<String> enc_in_filters;

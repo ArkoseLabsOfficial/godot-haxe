@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/input/input_map.h"
+#include "core/io/asset_path_registry.h"
 #include "core/io/marshalls.h"
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
@@ -698,8 +699,13 @@ void EditorPropertyPath::_set_read_only(bool p_read_only) {
 
 void EditorPropertyPath::_path_selected(const String &p_path) {
 	String full_path = p_path;
+	const String localized = AssetPathRegistry::localize_preview_path(full_path);
+	if (!localized.is_empty()) {
+		full_path = localized;
+	}
 
-	if (enable_uid) {
+	const bool custom_scheme = full_path.contains("://") && !full_path.begins_with("res://") && !full_path.begins_with("user://") && !full_path.begins_with("uid://");
+	if (enable_uid && !custom_scheme) {
 		const ResourceUID::ID id = ResourceLoader::get_resource_uid(full_path);
 		if (id != ResourceUID::INVALID_ID) {
 			full_path = ResourceUID::get_singleton()->id_to_text(id);
@@ -714,6 +720,10 @@ String EditorPropertyPath::_get_path_text(bool p_allow_uid) {
 	String full_path = get_edited_property_value();
 	if (!p_allow_uid && full_path.begins_with("uid://")) {
 		full_path = ResourceUID::uid_to_path(full_path);
+	}
+	const String localized = AssetPathRegistry::localize_preview_path(full_path);
+	if (!localized.is_empty()) {
+		full_path = localized;
 	}
 
 	return full_path;

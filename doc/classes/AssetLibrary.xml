@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="AssetLibrary" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Maps custom path prefixes to folders and imports their files at runtime.
+	</brief_description>
+	<description>
+		Registers name prefixes such as [code]media://[/code] that resolve to a folder on disk, the same way [code]res://[/code] and [code]user://[/code] resolve to the project and user directories. A registered prefix can be used wherever a Godot path is accepted: [FileAccess], [DirAccess], [method @GlobalScope.load], [ResourceLoader] and scene files (a scene can reference [code]media://sprite.png[/code] as an external resource).
+		A prefix may map to several folders through [method register_paths]. They are searched in order and the first folder that contains the requested file wins, so a prefix can act as a search path (for example a patch folder in front of the base game folder). [method get_path] returns only the first folder, [method get_base_paths] returns all of them.
+		A prefix can also have a local preview folder at [code]res://directories/[name]/[/code]. When that folder exists, loads of [code]name://...[/code] resolve through it first (the editor and editor-run games can load preview assets directly), while the editor still reports paths as [code]name://...[/code] instead of exposing the preview folder. Loading a preview file directly under [code]directories/[name]/[/code] is localized back to [code]name://...[/code]. Exported games exclude [code]res://directories/[/code], so a standalone game resolves [code]name://...[/code] only through the folders attached with [method register_path] or [method register_paths].
+		Files under a registered prefix do not need to be imported in the editor. When [code]import[/code] is enabled, [method load] and [ResourceLoader] import them on demand: images and fonts are converted to the resource a scene expects (a [Texture2D] or a [Font]) and the converted resource is cached. [method import_async] and [method import_directory_async] perform that work on a worker thread, which is what a game should use at startup to avoid a hitch.
+		The first import writes a record next to the cached resource under [method get_cache_directory] (by default [code]user://asset_library[/code]), together with the modification time and size of the source. The record is only an import cache: the source file stays the single source of truth and is imported again when it changes. Deleting the cache is always safe.
+		[codeblock]
+		# Register an external folder as media:// (writable creates it if needed).
+		AssetLibrary.register_path("media", "/srv/game-assets", true)
+
+		# Raw files work through the regular APIs.
+		var text := FileAccess.get_file_as_string("media://config.json")
+
+		# Import in the background, then load the converted resource.
+		AssetLibrary.import_directory_async("media://textures")
+		await AssetLibrary.import_completed          # or poll get_pending_imports()
+		$Sprite2D.texture = AssetLibrary.load("media://textures/hero.png")
+		[/codeblock]
+		[b]Note:[/b] Prefix names are matched case-sensitively and may contain letters, digits and [code]_[/code]. Registering [code]res[/code], [code]user[/code], [code]uid[/code], [code]pipe[/code] or [code]libgodot[/code] is refused.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear_cache">
+			<return type="void" />
+			<description>
+				Forgets every imported resource and deletes the cache directory. The source files are not touched; they are imported again on the next access.
+			</description>
+		</method>
+		<method name="exists" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Returns [code]true[/code] if [param path] resolves to an existing file or directory. Returns [code]false[/code] for a path whose prefix is not registered or that escapes its root.
+			</description>
+		</method>
+		<method name="get_base_paths" qualifiers="const">
+			<return type="PackedStringArray" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns every folder registered for [param name], in search order. See [method register_paths].
+			</description>
+		</method>
+		<method name="get_bytes" qualifiers="const">
+			<return type="PackedByteArray" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Reads [param path] as raw bytes, without importing it. Returns an empty array when the file cannot be read.
+			</description>
+		</method>
+		<method name="get_cache_directory" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the directory that holds imported resources and their records. See [method set_cache_directory].
+			</description>
+		</method>
+		<method name="get_cached" qualifiers="const">
+			<return type="Resource" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Returns the already imported resource for [param path], or [code]null[/code] if it has not been imported yet. Unlike [method load] it never imports or blocks.
+			</description>
+		</method>
+		<method name="get_path" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the first folder registered for [param name] (the preferred root), or an empty string if it is not registered. Use [method get_base_paths] for all of them.
+			</description>
+		</method>
+		<method name="get_paths" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the registered prefix names, sorted.
+			</description>
+		</method>
+		<method name="get_pending_imports" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many background imports started by [method import_async] or [method import_directory_async] are still running.
+			</description>
+		</method>
+		<method name="get_text" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Reads [param path] as UTF-8 text, without importing it. Returns an empty string when the file cannot be read.
+			</description>
+		</method>
+		<method name="has_path" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns [code]true[/code] if [param name] is a registered prefix.
+			</description>
+		</method>
+		<method name="import_async">
+			<return type="int" enum="Error" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Starts importing [param path] on a worker thread. [signal import_completed] is emitted on the main thread when the resource is ready, or [signal import_failed] when it cannot be imported. Importing a path that is already imported or pending does nothing and returns [constant OK].
+			</description>
+		</method>
+		<method name="import_directory_async">
+			<return type="int" enum="Error" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Recursively queues every image and font under [param path] for [method import_async]. Other file types are left to the regular loaders.
+			</description>
+		</method>
+		<method name="is_importing" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Returns [code]true[/code] while [param path] has a background import in flight.
+			</description>
+		</method>
+		<method name="load">
+			<return type="Resource" />
+			<param index="0" name="path" type="String" />
+			<param index="1" name="type_hint" type="String" default="&quot;&quot;" />
+			<description>
+				Returns the imported resource for [param path], importing it synchronously if needed. Images become a [Texture2D] and fonts a [Font]; scenes, audio and other resources are loaded through [ResourceLoader]. The result is cached until [method clear_cache] or until the source file changes.
+			</description>
+		</method>
+		<method name="localize_path" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="absolute_path" type="String" />
+			<description>
+				Maps an absolute path that is inside a registered folder or inside [code]res://directories/[name]/[/code] back to its [code]name://[/code] form. Returns [param absolute_path] unchanged when no registered folder or preview folder contains it.
+			</description>
+		</method>
+		<method name="register_path">
+			<return type="int" enum="Error" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="base_path" type="String" />
+			<param index="2" name="writable" type="bool" default="false" />
+			<param index="3" name="import" type="bool" default="true" />
+			<description>
+				Registers [param name] as a prefix for [param base_path], which may be absolute, [code]res://[/code]-relative, [code]user://[/code]-relative or relative to the project. [code]res://[/code] and [code]user://[/code] roots are kept as virtual paths, so they resolve through an exported pack and its import remaps; relative roots are treated as [code]res://[/code] paths. When [param writable] is [code]true[/code] the folder is created if it does not exist. When [param import] is [code]true[/code] (the default) resources under the prefix are imported at runtime as described in the class description. Registering a name that already exists replaces its roots and forgets resources imported through the old ones. Returns [constant OK] or an error when the name is invalid or reserved.
+			</description>
+		</method>
+		<method name="register_paths">
+			<return type="int" enum="Error" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="base_paths" type="PackedStringArray" />
+			<param index="2" name="writable" type="bool" default="false" />
+			<param index="3" name="import" type="bool" default="true" />
+			<description>
+				Like [method register_path], but maps [param name] to several folders. The folders are searched in order and the first one that contains a requested file wins; [code]res://[/code] and [code]user://[/code] roots are accepted and stay virtual, so a packed root and an external root remain separate and a root that is missing from an exported [code]res://[/code] pack is skipped. [param writable] and [param import] apply to every root; with [param writable] every root is created. An empty array is refused (use [method unregister_path] to remove a prefix). Returns [constant OK] or an error when the name is invalid or reserved.
+			</description>
+		</method>
+		<method name="resolve_path" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Resolves a [code]name://[/code] path to its underlying path, which is absolute for external roots and a [code]res://[/code] or [code]user://[/code] path for virtual roots. In the editor, [code]name://[/code] paths are returned unchanged for safe reporting; preview-folder paths are localized to [code]name://...[/code]. Other paths are globalized with [method ProjectSettings.globalize_path]. Returns an empty string for a path that escapes its registered root.
+			</description>
+		</method>
+		<method name="set_cache_directory">
+			<return type="void" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Sets where imported resources and records are stored. The default is [code]user://asset_library[/code]. Changing it does not move an existing cache; call [method clear_cache] first if the old one should be removed.
+			</description>
+		</method>
+		<method name="unregister_path">
+			<return type="bool" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Removes the prefix [param name] and forgets the resources imported through it. Returns [code]true[/code] if it was registered.
+			</description>
+		</method>
+	</methods>
+	<signals>
+		<signal name="import_completed">
+			<param index="0" name="path" type="String" />
+			<param index="1" name="resource" type="Resource" />
+			<description>
+				Emitted on the main thread when a background import finishes. [param resource] is the imported resource returned by [method load].
+			</description>
+		</signal>
+		<signal name="import_failed">
+			<param index="0" name="path" type="String" />
+			<param index="1" name="message" type="String" />
+			<description>
+				Emitted on the main thread when a background import fails, with a human-readable [param message].
+			</description>
+		</signal>
+	</signals>
+</class>

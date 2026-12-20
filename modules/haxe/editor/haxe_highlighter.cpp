@@ -170,6 +170,9 @@ Dictionary HaxeSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line)
 						if (!match) {
 							continue;
 						}
+						if (color_regions[c].start_key == "/**" && from + start_key_length < line_length && str[from + start_key_length] == '/') {
+							continue;
+						}
 
 						in_region = c;
 						from += start_key_length;

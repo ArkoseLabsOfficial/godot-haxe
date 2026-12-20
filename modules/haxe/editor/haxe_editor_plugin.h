@@ -33,15 +33,27 @@
 #include "../haxe_build.h"
 
 #include "core/templates/vector.h"
+#include "editor/debugger/editor_debugger_plugin.h"
 #include "editor/plugins/editor_plugin.h"
 
-class Button;
+class HaxeBuildPanel;
 class HaxeLibrariesPanel;
-class Label;
-class ProgressBar;
-class TextEdit;
+class HaxeSourcePanel;
+class PopupMenu;
 class Timer;
-class VBoxContainer;
+
+class HaxeAssetLibraryDebuggerPlugin : public EditorDebuggerPlugin {
+	GDCLASS(HaxeAssetLibraryDebuggerPlugin, EditorDebuggerPlugin);
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	bool has_capture(const String &p_capture) const override;
+	bool capture(const String &p_message, const Array &p_data, int p_session) override;
+
+	static bool apply_capture(const String &p_message, const Array &p_data);
+};
 
 class HaxeEditorPlugin : public EditorPlugin {
 	GDCLASS(HaxeEditorPlugin, EditorPlugin);
@@ -52,6 +64,13 @@ class HaxeEditorPlugin : public EditorPlugin {
 		MESSAGE_INFO,
 	};
 
+	enum ToolMenuId {
+		TOOL_MENU_CREATE_SOLUTION,
+		TOOL_MENU_BUILD,
+		TOOL_MENU_REBUILD,
+		TOOL_MENU_LIBRARIES,
+	};
+
 	struct Message {
 		String path;
 		int line = 1;
@@ -60,22 +79,20 @@ class HaxeEditorPlugin : public EditorPlugin {
 		MessageKind kind = MESSAGE_ERROR;
 	};
 
-	Button *build_button = nullptr;
-	Button *rebuild_button = nullptr;
-	Button *libraries_button = nullptr;
-	VBoxContainer *panel = nullptr;
-	TextEdit *log_text = nullptr;
-	Label *status_label = nullptr;
-	ProgressBar *progress = nullptr;
+	HaxeBuildPanel *build_panel = nullptr;
 	HaxeLibrariesPanel *libraries_panel = nullptr;
+	HaxeSourcePanel *source_panel = nullptr;
+	bool libraries_panel_added = false;
+	bool source_panel_added = false;
+	Ref<HaxeAssetLibraryDebuggerPlugin> asset_library_debugger;
+	PopupMenu *tool_submenu = nullptr;
 	Timer *poll_timer = nullptr;
 
 	Vector<Message> build_messages;
 	Vector<Message> messages;
 	bool toolchain_checked = false;
 	String toolchain_problem;
-	bool log_initialized = false;
-	uint64_t log_hash = 0;
+	bool force_diagnostics_update = false;
 	bool run_build_active = false;
 
 	bool reload_build_active = false;
@@ -85,10 +102,16 @@ class HaxeEditorPlugin : public EditorPlugin {
 	bool _apply_build_result(const HaxeBuild::Result &p_result, String &r_error);
 	void _set_building(bool p_building);
 	void _build(bool p_force);
+	void _tool_menu_pressed(int p_id);
+	void _create_solution();
+	void _add_libraries_tab();
+	void _add_source_tab();
 	void _open_libraries();
 	void _poll();
 	void _refresh_messages();
 	void _report_to_output(const Message &p_message);
+	void _show_status_error(const String &p_message);
+	void _build_started(const String &p_status);
 	void _update_build_log();
 	void _update_status();
 	Vector<Message> collect_diagnostics() const;

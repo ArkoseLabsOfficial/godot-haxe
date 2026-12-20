@@ -324,6 +324,9 @@ private:
 	void _action_pressed();
 	void _save_confirm_pressed();
 	void _cancel_pressed();
+	String _canonicalize_path(const String &p_path) const;
+	Vector<String> _canonicalize_path_list(const Vector<String> &p_paths) const;
+	static String _resolve_asset_path(const String &p_path);
 	void _filter_selected(int);
 	void _filename_filter_changed();
 	void _filename_filter_selected();

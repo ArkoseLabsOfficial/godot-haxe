@@ -241,7 +241,39 @@ void prepare_process(const String &p_executable, const List<String> &p_arguments
 #endif
 }
 
+bool executable_is_available(const String &p_executable) {
+	if (p_executable.is_empty()) {
+		return false;
+	}
+	if (p_executable.is_absolute_path() || p_executable.contains("/") || p_executable.contains("\\") || p_executable.begins_with(".")) {
+		return FileAccess::exists(p_executable);
+	}
+	const String path = OS::get_singleton()->get_environment("PATH");
+	const char32_t separator = OS::get_singleton()->get_name() == "Windows" ? ';' : ':';
+	for (const String &directory : path.split(String::chr(separator))) {
+		if (directory.is_empty()) {
+			continue;
+		}
+		if (FileAccess::exists(directory.path_join(p_executable))) {
+			return true;
+		}
+#ifdef WINDOWS_ENABLED
+		for (const char *extension : { ".exe", ".bat", ".cmd" }) {
+			if (FileAccess::exists(directory.path_join(p_executable + extension))) {
+				return true;
+			}
+		}
+#endif
+	}
+	return false;
+}
+
 Error run_process(const String &p_executable, const List<String> &p_arguments, String &r_output, int &r_exit_code, const String &p_haxelib_path = String()) {
+	if (!executable_is_available(p_executable)) {
+		r_output = String();
+		r_exit_code = -1;
+		return ERR_FILE_NOT_FOUND;
+	}
 	String previous_haxelib;
 	bool had_haxelib = OS::get_singleton()->has_environment("HAXELIB_PATH");
 	if (had_haxelib) {
@@ -590,6 +622,12 @@ void HaxeProcess::_read_pipes() {
 Error HaxeProcess::start(const String &p_executable, const List<String> &p_arguments, const String &p_haxelib_path, const Vector<Pair<String, String>> &p_environment) {
 	ERR_FAIL_COND_V(started, ERR_ALREADY_IN_USE);
 	started = true;
+
+	if (!executable_is_available(p_executable)) {
+		start_error = ERR_FILE_NOT_FOUND;
+		finished = true;
+		return start_error;
+	}
 
 	String previous_haxelib;
 	bool had_haxelib = OS::get_singleton()->has_environment("HAXELIB_PATH");
@@ -1046,6 +1084,131 @@ static String resolve_hxcpp_directory() {
 	return output.strip_edges().get_slice("\n", 0).strip_edges();
 }
 
+static String resolved_hxcpp_root() {
+	const String library = resolve_hxcpp_directory();
+	if (library.is_empty()) {
+		return String();
+	}
+	if (FileAccess::exists(library.path_join("haxelib.json")) || FileAccess::exists(library.path_join("hxcpp.n"))) {
+		return library;
+	}
+	const String dev_path = library.path_join(".dev");
+	if (FileAccess::exists(dev_path)) {
+		Ref<FileAccess> dev = FileAccess::open(dev_path, FileAccess::READ);
+		if (dev.is_valid()) {
+			String target = dev->get_as_utf8_string().strip_edges();
+			if (!target.is_empty()) {
+				if (!target.is_absolute_path()) {
+					target = library.path_join(target);
+				}
+				if (DirAccess::dir_exists_absolute(target)) {
+					return target.simplify_path();
+				}
+			}
+		}
+	}
+	const String current_path = library.path_join(".current");
+	if (FileAccess::exists(current_path)) {
+		Ref<FileAccess> current = FileAccess::open(current_path, FileAccess::READ);
+		if (current.is_valid()) {
+			const String version = current->get_as_utf8_string().strip_edges();
+			if (!version.is_empty()) {
+				const String candidate = haxelib_version_path(library, version);
+				if (DirAccess::dir_exists_absolute(candidate)) {
+					return candidate;
+				}
+			}
+		}
+	}
+	for (const String &version_dir : DirAccess::get_directories_at(library)) {
+		const String candidate = library.path_join(version_dir);
+		if (FileAccess::exists(candidate.path_join("haxelib.json"))) {
+			return candidate;
+		}
+	}
+	return library;
+}
+
+static String hxcpp_tool_path() {
+	const String root = resolved_hxcpp_root();
+	if (root.is_empty()) {
+		return String();
+	}
+	return root.path_join("hxcpp.n");
+}
+
+static String hxcpp_tool_build_dir() {
+	const String root = resolved_hxcpp_root();
+	if (root.is_empty()) {
+		return String();
+	}
+	return root.path_join("tools").path_join("hxcpp");
+}
+
+static Error run_haxe_in_directory(const String &p_directory, const List<String> &p_arguments, String &r_output, int &r_exit_code) {
+	const String haxe_executable = HaxeProject::get_haxe_executable().replace("\"", "\\\"");
+	const String directory = p_directory.replace("\"", "\\\"");
+#ifdef WINDOWS_ENABLED
+	List<String> arguments;
+	arguments.push_back("/c");
+	String script = "cd /d \"" + directory + "\" && \"" + haxe_executable + "\"";
+	for (const String &argument : p_arguments) {
+		script += " \"" + argument.replace("\"", "\\\"") + "\"";
+	}
+	arguments.push_back(script);
+	return run_process("cmd.exe", arguments, r_output, r_exit_code);
+#else
+	List<String> arguments;
+	arguments.push_back("-c");
+	arguments.push_back("cd \"" + directory + "\" || exit 1; exec \"" + haxe_executable + "\" \"$@\"");
+	arguments.push_back("haxe");
+	for (const String &argument : p_arguments) {
+		arguments.push_back(argument);
+	}
+	return run_process("/bin/sh", arguments, r_output, r_exit_code);
+#endif
+}
+
+String HaxeBuild::hxcpp_tool_problem() {
+	const String tool = hxcpp_tool_path();
+	if (tool.is_empty() || FileAccess::exists(tool)) {
+		return String();
+	}
+	const String build_dir = hxcpp_tool_build_dir();
+	if (FileAccess::exists(build_dir.path_join("compile.hxml"))) {
+		return String();
+	}
+	return vformat("The hxcpp at '%s' has no command-line tool (hxcpp.n), so the Haxe build cannot run. Install hxcpp into the project haxelib directory ('haxelib install hxcpp --local') or point the project at a complete checkout.",
+			resolved_hxcpp_root());
+}
+
+String HaxeBuild::ensure_hxcpp_tool() {
+	const String tool = hxcpp_tool_path();
+	if (tool.is_empty() || FileAccess::exists(tool)) {
+		return String();
+	}
+	const String root = resolved_hxcpp_root();
+	const String build_dir = hxcpp_tool_build_dir();
+	if (!FileAccess::exists(build_dir.path_join("compile.hxml"))) {
+		return vformat("The hxcpp at '%s' has no command-line tool (hxcpp.n), so the Haxe build cannot run. Install hxcpp into the project haxelib directory ('haxelib install hxcpp --local') or point the project at a complete checkout.",
+				root);
+	}
+	print_line(vformat("The hxcpp at '%s' is a source checkout without its command-line tool; building hxcpp.n (this happens once)...", root));
+	String output;
+	int exit_code = 0;
+	List<String> arguments;
+	arguments.push_back("compile.hxml");
+	Error error = run_haxe_in_directory(build_dir, arguments, output, exit_code);
+	if (error != OK || exit_code != 0) {
+		return vformat("Could not build the hxcpp command-line tool (hxcpp.n) in '%s'.\n%s\nBuild it manually with: cd %s && haxe compile.hxml",
+				root, notable_tail(output), build_dir);
+	}
+	if (!FileAccess::exists(tool)) {
+		return vformat("hxcpp's tool build reported success, but '%s' was not produced. Build it manually with: cd %s && haxe compile.hxml", tool, build_dir);
+	}
+	return String();
+}
+
 static String hxcpp_identity() {
 	const String directory = resolve_hxcpp_directory();
 	if (directory.is_empty()) {
@@ -1240,6 +1403,10 @@ String HaxeBuild::build_stamp(bool p_release, bool p_editor, const String &p_abi
 	lines.push_back(vformat("engine=%s", String(VERSION_FULL_NAME)));
 	lines.push_back(vformat("project=%s", HaxeProject::get_project_root()));
 	lines.push_back("module=7");
+
+	for (const String &source_dir : HaxeProject::get_source_dirs()) {
+		lines.push_back("source-dir=" + source_dir);
+	}
 
 	Vector<String> sources = HaxeProject::scan_sources();
 	for (const String &source : sources) {
@@ -1728,8 +1895,10 @@ void HaxeBuild::register_web_editor_settings() {
 Vector<String> HaxeBuild::collect_arguments(bool p_release, bool p_editor, const Vector<Library> &p_libraries, const Vector<HaxeClassInfo> &p_script_classes, Vector<Pair<String, String>> &r_class_path_aliases, const String &p_abi, const String &p_ndk_root, const Options &p_options) {
 	ClassPathAlias alias;
 	Vector<String> arguments;
-	arguments.push_back("-cp");
-	arguments.push_back(alias.map(HaxeProject::get_source_dir()));
+	for (const String &source_dir : HaxeProject::get_source_dirs()) {
+		arguments.push_back("-cp");
+		arguments.push_back(alias.map(source_dir));
+	}
 	String stdlib = HaxeRuntime::get_singleton()->get_stdlib_dir();
 	if (stdlib.is_empty()) {
 		return arguments;
@@ -1808,6 +1977,8 @@ Vector<String> HaxeBuild::collect_arguments(bool p_release, bool p_editor, const
 		arguments.push_back("--macro");
 		arguments.push_back(vformat("addGlobalMetadata('%s', '@:keep', true, true, true)", package));
 	}
+	arguments.push_back("--macro");
+	arguments.push_back("addGlobalMetadata('godot.Object', '@:autoBuild(hxgodot.macros.Await.build())', false, true, false)");
 	HashSet<String> library_global_names;
 	for (const HaxeProject::LibraryGlobalClass &global_class : HaxeProject::get_library_global_classes()) {
 		library_global_names.insert(global_class.fq_name);
@@ -1846,8 +2017,10 @@ Vector<String> HaxeBuild::collect_display_arguments() {
 	if (HaxeRuntime::get_singleton()->get_stdlib_dir().is_empty()) {
 		return arguments;
 	}
-	arguments.push_back("-cp");
-	arguments.push_back(HaxeProject::get_source_dir());
+	for (const String &source_dir : HaxeProject::get_source_dirs()) {
+		arguments.push_back("-cp");
+		arguments.push_back(source_dir);
+	}
 	arguments.push_back("-cp");
 	arguments.push_back(HaxeRuntime::get_singleton()->get_stdlib_dir());
 
@@ -1903,7 +2076,13 @@ void HaxeBuild::parse_diagnostics(const String &p_output, const Vector<Pair<Stri
 			}
 		}
 		error.message = remainder.strip_edges();
-		r_result.errors.push_back(error);
+		if (error.message.begins_with("Warning")) {
+			int warn_colon = error.message.find(":");
+			error.message = warn_colon >= 0 ? error.message.substr(warn_colon + 1).strip_edges() : error.message.substr(7).strip_edges();
+			r_result.warnings.push_back(error);
+		} else {
+			r_result.errors.push_back(error);
+		}
 	}
 }
 
@@ -1932,9 +2111,18 @@ void HaxeBuildSession::start(bool p_release, bool p_editor, bool p_force, const 
 
 void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 	result = HaxeBuild::Result();
+	child_environment.push_back(Pair<String, String>("HXCPP_NONINTERACTIVE", "1"));
 
 	if (!abi.is_empty() && !HaxeProject::is_web_target(abi) && !HaxeProject::is_ios_target(abi) && android_arch_define(abi).is_empty()) {
 		result = HaxeBuild::Result::failed(vformat("Unknown target ABI '%s'. Supported targets are armeabi-v7a, arm64-v8a, x86, x86_64, %s, %s and %s.", abi, HaxeProject::WEB_TARGET, HaxeProject::WEB_THREADS_TARGET, HaxeProject::IOS_TARGET));
+		finished = true;
+		return;
+	}
+
+	String solution_error;
+	if (!HaxeProject::check_solution_file(solution_error)) {
+		result = HaxeBuild::Result::failed(solution_error);
+		last_build_log = solution_error;
 		finished = true;
 		return;
 	}
@@ -1945,7 +2133,7 @@ void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 		return;
 	}
 	if (HaxeProject::get_source_dir().is_empty()) {
-		result = HaxeBuild::Result::failed("The Haxe source directory is not configured.");
+		result = HaxeBuild::Result::failed("No enabled Haxe source directory is configured. Enable one in Project Settings > Haxe.");
 		finished = true;
 		return;
 	}
@@ -1993,6 +2181,14 @@ void HaxeBuildSession::prepare(bool p_release, bool p_editor, bool p_force) {
 	if (!hxcpp_integrity_error.is_empty()) {
 		result = HaxeBuild::Result::failed(hxcpp_integrity_error);
 		last_build_log = hxcpp_integrity_error;
+		finished = true;
+		return;
+	}
+
+	const String hxcpp_tool_error = HaxeBuild::ensure_hxcpp_tool();
+	if (!hxcpp_tool_error.is_empty()) {
+		result = HaxeBuild::Result::failed(hxcpp_tool_error);
+		last_build_log = hxcpp_tool_error;
 		finished = true;
 		return;
 	}
@@ -2173,7 +2369,16 @@ void HaxeBuildSession::finish() {
 		if (result.errors.is_empty()) {
 			result.message = vformat("Haxe compilation failed with exit code %d.\n%s", exit_code, notable_tail(process_output));
 		} else {
-			result.message = vformat("Haxe compilation failed with %d error(s).", result.errors.size());
+			Vector<String> lines;
+			lines.push_back(vformat("Haxe compilation failed with %d error(s).", result.errors.size()));
+			for (int i = 0; i < result.errors.size() && i < 5; i++) {
+				const ScriptLanguage::ScriptError &error = result.errors[i];
+				lines.push_back(vformat("  %s:%d: %s", error.path, error.line, error.message));
+			}
+			if (result.errors.size() > 5) {
+				lines.push_back(vformat("  ... %d more", result.errors.size() - 5));
+			}
+			result.message = String("\n").join(lines);
 		}
 		return;
 	}
@@ -2274,6 +2479,11 @@ String HaxeBuild::check_toolchain() {
 	const String incomplete = check_hxcpp_toolchain_integrity();
 	if (!incomplete.is_empty()) {
 		missing.push_back(incomplete);
+	}
+
+	const String tool_problem = hxcpp_tool_problem();
+	if (!tool_problem.is_empty()) {
+		missing.push_back(tool_problem);
 	}
 
 	return String("\n").join(missing);

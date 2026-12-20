@@ -843,7 +843,15 @@ void CodeEdit::gui_input(const Ref<InputEvent> &p_gui_input) {
 	TextEdit::gui_input(p_gui_input);
 
 	if (update_code_completion) {
-		_filter_code_completion_candidates_impl();
+		const String completion_line = get_line(get_caret_line());
+		const int completion_column = get_caret_column();
+		const bool metadata_colon = completion_column > 1 && completion_column <= completion_line.length() &&
+				completion_line[completion_column - 1] == ':' && completion_line[completion_column - 2] == '@';
+		if (metadata_colon) {
+			request_code_completion(true);
+		} else {
+			_filter_code_completion_candidates_impl();
+		}
 	}
 }
 
@@ -3886,10 +3894,11 @@ void CodeEdit::_filter_code_completion_candidates_impl() {
 
 	/* If all else fails, check for a prefix.         */
 	/* Single space between caret and prefix is okay. */
-	bool prev_is_prefix = false;
-	if (cofs > 0 && code_completion_prefixes.has(line[cofs - 1])) {
+	const bool after_metadata_colon = cofs > 1 && line[cofs - 1] == ':' && line[cofs - 2] == '@';
+	bool prev_is_prefix = after_metadata_colon;
+	if (!prev_is_prefix && cofs > 0 && code_completion_prefixes.has(line[cofs - 1])) {
 		prev_is_prefix = true;
-	} else if (cofs > 1 && line[cofs - 1] == ' ' && code_completion_prefixes.has(line[cofs - 2])) {
+	} else if (!prev_is_prefix && cofs > 1 && line[cofs - 1] == ' ' && code_completion_prefixes.has(line[cofs - 2])) {
 		prev_is_prefix = true;
 	}
 

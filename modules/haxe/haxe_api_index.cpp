@@ -291,6 +291,14 @@ Vector<String> HaxeApiIndex::get_member_names(const String &p_name) {
 	return names;
 }
 
+bool HaxeApiIndex::has_global_enum(const String &p_name) {
+	if (!ensure_loaded()) {
+		return false;
+	}
+	MutexLock lock(mutex);
+	return global_enums.has(p_name);
+}
+
 Vector<String> HaxeApiIndex::get_global_enum_names() {
 	Vector<String> names;
 	if (!ensure_loaded()) {

@@ -42,6 +42,11 @@
 #include "../haxe_script.h"
 #include "../haxe_source.h"
 #include "../haxe_stdlib.h"
+#ifdef TOOLS_ENABLED
+#include "../editor/haxe_editor_plugin.h"
+
+#include "core/io/asset_library.h"
+#endif
 #include "../haxe_support.h"
 #include "../haxe_value.h"
 
@@ -61,6 +66,7 @@
 #include "core/io/file_access.h"
 #include "core/io/json.h"
 #include "core/object/script_language.h"
+#include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/variant.h"
@@ -434,6 +440,61 @@ TEST_CASE("[Modules][Haxe] import lines complete engine types") {
 	CHECK(names.has("Node3D"));
 	for (const ScriptLanguage::CodeCompletionOption &option : options) {
 		CHECK_FALSE(option.insert_text.contains("."));
+	}
+}
+
+TEST_CASE("[Modules][Haxe] AssetLibrary completes through the engine API index") {
+	const String marker = String::chr(0xFFFF);
+	List<ScriptLanguage::CodeCompletionOption> options;
+	bool force = false;
+	String call_hint;
+
+	{
+		const String code = "class Probe {\n"
+							"\tvar x: AssetLib" +
+				marker + ";\n"
+						 "}\n";
+		REQUIRE(haxe_complete_code(code, String(), nullptr, &options, force, call_hint) == OK);
+		HashSet<String> names;
+		for (const ScriptLanguage::CodeCompletionOption &option : options) {
+			names.insert(option.display);
+		}
+		CHECK(names.has("AssetLibrary"));
+	}
+
+	{
+		options.clear();
+		const String code = "class Probe {\n"
+							"\tfunction f() {\n"
+							"\t\tAssetLibrary." +
+				marker + "\n"
+						 "\t}\n"
+						 "}\n";
+		REQUIRE(haxe_complete_code(code, String(), nullptr, &options, force, call_hint) == OK);
+		HashSet<String> names;
+		for (const ScriptLanguage::CodeCompletionOption &option : options) {
+			names.insert(option.display);
+		}
+		CHECK(names.has("instance"));
+		CHECK(names.has("singleton"));
+	}
+
+	{
+		options.clear();
+		const String code = "class Probe {\n"
+							"\tfunction f() {\n"
+							"\t\tAssetLibrary.instance()." +
+				marker + "\n"
+						 "\t}\n"
+						 "}\n";
+		REQUIRE(haxe_complete_code(code, String(), nullptr, &options, force, call_hint) == OK);
+		HashSet<String> names;
+		for (const ScriptLanguage::CodeCompletionOption &option : options) {
+			names.insert(option.display);
+		}
+		CHECK(names.has("register_path"));
+		CHECK(names.has("import_async"));
+		CHECK(names.has("load"));
 	}
 }
 
@@ -873,6 +934,36 @@ TEST_CASE("[Modules][Haxe] exported members are inherited from base scripts") {
 	remove_scratch_dir(dir);
 }
 
+TEST_CASE("[Modules][Haxe] @:getNode records the node path on the member") {
+	const String dir = make_scratch_dir();
+	const String path = write_source(dir.path_join("game"), "NodeUser.hx",
+			"package game;\n"
+			"import godot.Node;\n"
+			"class NodeUser extends Node {\n"
+			"\t@:getNode(\"Sprite2D\") var sprite:Sprite2D;\n"
+			"\t@:getNode(\"%Audio\") var audio:AudioStreamPlayer;\n"
+			"\tvar plain:Node;\n"
+			"}\n");
+	SourceDirScope scope(dir);
+
+	HaxeClassInfo info;
+	REQUIRE(HaxeProject::get_class_info(path, info));
+
+	const HaxeMemberInfo *sprite = info.find_variable("sprite");
+	REQUIRE(sprite != nullptr);
+	CHECK_EQ(sprite->node_path, "Sprite2D");
+
+	const HaxeMemberInfo *audio = info.find_variable("audio");
+	REQUIRE(audio != nullptr);
+	CHECK_EQ(audio->node_path, "%Audio");
+
+	const HaxeMemberInfo *plain = info.find_variable("plain");
+	REQUIRE(plain != nullptr);
+	CHECK(plain->node_path.is_empty());
+
+	remove_scratch_dir(dir);
+}
+
 #ifdef TOOLS_ENABLED
 TEST_CASE("[Modules][Haxe] a base script change refreshes dependent scripts") {
 	const String dir = make_scratch_dir();
@@ -1171,6 +1262,147 @@ TEST_CASE("[Modules][Haxe] a templated script gets the package of its path") {
 	CHECK(HaxeProject::get_package_for_path(path) == "pickups");
 	script->set_path(path);
 	CHECK(script->get_source_code().begins_with("package pickups;"));
+
+	remove_scratch_dir(dir);
+}
+
+TEST_CASE("[Modules][Haxe] several source directories are class paths") {
+	const String dir = make_scratch_dir();
+	const String first = dir.path_join("source");
+	const String second = dir.path_join("shared");
+	const String assets = dir.path_join("assets");
+	const String main_path = write_source(first, "Main.hx",
+			"package;\n"
+			"import godot.Node;\n"
+			"class Main extends Node {}\n");
+	const String shared_path = write_source(second, "Shared.hx",
+			"package;\n"
+			"import godot.Node;\n"
+			"class Shared extends Node {}\n");
+	const String nested_path = write_source(second.path_join("inner"), "Nested.hx",
+			"package inner;\n"
+			"import godot.Node;\n"
+			"class Nested extends Node {}\n");
+	const String flat_path = write_source(assets, "Flat.hx", "// flat script data\n");
+
+	{
+		SourceDirsScope legacy{ PackedStringArray() };
+		SourceDirScope legacy_dir{ dir.path_join("source") };
+		const Vector<String> dirs = HaxeProject::get_source_dirs();
+		REQUIRE(dirs.size() == 1);
+		CHECK(dirs[0] == dir.path_join("source").simplify_path());
+	}
+	{
+		PackedStringArray res_dirs;
+		res_dirs.push_back("res://source");
+		SourceDirsScope res_scope(res_dirs);
+		CHECK(HaxeProject::is_source_file("res://source/Main.hx"));
+		CHECK_FALSE(HaxeProject::is_source_file("res://assets/Flat.hx"));
+	}
+
+	PackedStringArray configured;
+	configured.push_back(first);
+	configured.push_back(second);
+	configured.push_back(first); // A duplicate entry does not create a second class path.
+	SourceDirsScope scope(configured);
+
+	const Vector<String> dirs = HaxeProject::get_source_dirs();
+	REQUIRE(dirs.size() == 2);
+	CHECK(dirs[0] == first.simplify_path());
+	CHECK(dirs[1] == second.simplify_path());
+	CHECK(HaxeProject::get_source_dir() == first.simplify_path());
+
+	const Vector<String> sources = HaxeProject::scan_sources();
+	CHECK(sources.size() == 3);
+	CHECK(sources.has(main_path));
+	CHECK(sources.has(shared_path));
+	CHECK(sources.has(nested_path));
+	CHECK_FALSE(sources.has(flat_path));
+
+	CHECK(HaxeProject::is_source_file(main_path));
+	CHECK(HaxeProject::is_source_file(shared_path));
+	CHECK_FALSE(HaxeProject::is_source_file(flat_path));
+	CHECK_FALSE(HaxeProject::is_source_file(assets));
+	CHECK(HaxeProject::get_package_for_path(main_path).is_empty());
+	CHECK(HaxeProject::get_package_for_path(nested_path) == "inner");
+
+	Vector<Pair<String, String>> aliases;
+	const Vector<String> arguments = HaxeBuild::collect_arguments(false, false, Vector<HaxeBuild::Library>(), Vector<HaxeClassInfo>(), aliases);
+	int main_cp = -1;
+	int shared_cp = -1;
+	for (int i = 0; i + 1 < arguments.size(); i++) {
+		if (arguments[i] != "-cp") {
+			continue;
+		}
+		if (arguments[i + 1] == main_path.get_base_dir()) {
+			main_cp = i;
+		}
+		if (arguments[i + 1] == shared_path.get_base_dir()) {
+			shared_cp = i;
+		}
+	}
+	CHECK(main_cp >= 0);
+	CHECK(shared_cp >= 0);
+
+	remove_scratch_dir(dir);
+}
+
+TEST_CASE("[Modules][Haxe] a disabled source directory is not compiled") {
+	const String dir = make_scratch_dir();
+	const String enabled_dir = dir.path_join("source");
+	const String disabled_dir = dir.path_join("disabled");
+	const String enabled_path = write_source(enabled_dir, "On.hx",
+			"package;\n"
+			"import godot.Node;\n"
+			"class On extends Node {}\n");
+	const String disabled_path = write_source(disabled_dir, "Off.hx",
+			"package;\n"
+			"import godot.Node;\n"
+			"class Off extends Node {}\n");
+
+	Array configured;
+	Dictionary on;
+	on["enabled"] = true;
+	on["path"] = enabled_dir;
+	configured.push_back(on);
+	Dictionary off;
+	off["enabled"] = false;
+	off["path"] = disabled_dir;
+	configured.push_back(off);
+
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const bool had_setting = settings->has_setting(HaxeProject::SETTING_SOURCE_DIRS);
+	Variant previous;
+	if (had_setting) {
+		previous = settings->get(HaxeProject::SETTING_SOURCE_DIRS);
+	}
+	settings->set(HaxeProject::SETTING_SOURCE_DIRS, configured);
+	HaxeProject::invalidate();
+
+	const Vector<HaxeProject::SourceDir> entries = HaxeProject::get_source_directories();
+	const Vector<String> enabled = HaxeProject::get_source_dirs();
+	const Vector<String> sources = HaxeProject::scan_sources();
+	const bool enabled_is_source = HaxeProject::is_source_file(enabled_path);
+	const bool disabled_is_source = HaxeProject::is_source_file(disabled_path);
+
+	if (had_setting) {
+		settings->set(HaxeProject::SETTING_SOURCE_DIRS, previous);
+	} else {
+		settings->clear(HaxeProject::SETTING_SOURCE_DIRS);
+	}
+	HaxeProject::invalidate();
+
+	REQUIRE(entries.size() == 2);
+	CHECK(entries[0].enabled);
+	CHECK(entries[0].path == enabled_dir.simplify_path());
+	CHECK_FALSE(entries[1].enabled);
+	CHECK(entries[1].path == disabled_dir.simplify_path());
+	REQUIRE(enabled.size() == 1);
+	CHECK(enabled[0] == enabled_dir.simplify_path());
+	CHECK(sources.size() == 1);
+	CHECK(sources.has(enabled_path));
+	CHECK(enabled_is_source);
+	CHECK_FALSE(disabled_is_source);
 
 	remove_scratch_dir(dir);
 }
@@ -2093,6 +2325,50 @@ TEST_CASE("[Modules][Haxe] the Haxe standard library completes like any other ty
 	CHECK(result.script_path.begins_with(stdlib->get_std_dir()));
 }
 
+TEST_CASE("[Modules][Haxe] imported standard library types complete by their short name") {
+	HaxeStdLibrary *stdlib = HaxeStdLibrary::get_singleton();
+	if (!stdlib->ensure_indexed()) {
+		return;
+	}
+	const String mark = String::chr(0xFFFF);
+
+	const HashSet<String> scope = completion_names(
+			"import haxe.io.Path;\n"
+			"class Main {\n"
+			"\tfunction f() {\n"
+			"\t\tPat" +
+			mark + "\n"
+				   "\t}\n"
+				   "}\n");
+	CHECK(scope.has("Path"));
+
+	const HashSet<String> static_members = completion_names(
+			"import haxe.io.Path;\n"
+			"class Main {\n"
+			"\tfunction f() {\n"
+			"\t\tPath." +
+			mark + "\n"
+				   "\t}\n"
+				   "}\n");
+	CHECK(static_members.has("directory"));
+	CHECK(static_members.has("join"));
+	CHECK(static_members.has("normalize"));
+
+	const HashSet<String> instance_members = completion_names(
+			"import haxe.io.Path;\n"
+			"class Main {\n"
+			"\tfunction f() {\n"
+			"\t\tvar p = new Path(\"a/b.txt\");\n"
+			"\t\tp." +
+			mark + "\n"
+				   "\t}\n"
+				   "}\n");
+	CHECK(instance_members.has("file"));
+	CHECK(instance_members.has("dir"));
+	CHECK(instance_members.has("ext"));
+	CHECK(instance_members.has("toString"));
+}
+
 TEST_CASE("[Modules][Haxe] a file whose primary type is an enum is indexed") {
 	const String dir = make_scratch_dir();
 	const String path = write_source(dir.path_join("game"), "Color.hx",
@@ -2425,6 +2701,26 @@ TEST_CASE("[Editor][Modules][Haxe] conditional compilation lines use the comment
 #endif
 
 #ifdef TOOLS_ENABLED
+TEST_CASE("[Editor][Modules][Haxe] an empty block comment does not swallow the next line") {
+	Ref<HaxeSyntaxHighlighter> highlighter;
+	highlighter.instantiate();
+	TextEdit *text_edit = memnew(TextEdit);
+	text_edit->set_text("/**/\nvar x = 1;\n");
+	highlighter->set_text_edit(text_edit);
+
+	const Dictionary comment = highlighter->get_line_syntax_highlighting(0);
+	REQUIRE(comment.has(0));
+	const Color comment_color = Dictionary(comment[0])["color"];
+
+	const Dictionary next = highlighter->get_line_syntax_highlighting(1);
+	REQUIRE(next.has(0));
+	CHECK(Color(Dictionary(next[0])["color"]) != comment_color);
+
+	memdelete(text_edit);
+}
+#endif
+
+#ifdef TOOLS_ENABLED
 TEST_CASE("[Modules][Haxe] syntax highlighter targets the Haxe language") {
 	Ref<HaxeSyntaxHighlighter> highlighter;
 	highlighter.instantiate();
@@ -2663,6 +2959,8 @@ TEST_CASE("[Modules][Haxe] an exported game reads script metadata without the so
 			"class Probe extends Node2D {\n"
 			"\t@:export var speed:Float = 1.5;\n"
 			"\t@:export var armor:Int = 5;\n"
+			"\t@:getNode(\"Ch2_Cafe/Main\")\n"
+			"\tvar cafeMain:Node2D;\n"
 			"\t@:signal function health_changed(value:Int):Void {}\n"
 			"}\n");
 	SourceDirScope scope(dir);
@@ -2703,6 +3001,10 @@ TEST_CASE("[Modules][Haxe] an exported game reads script metadata without the so
 	const HaxeFunctionInfo *signal = info.find_function("health_changed");
 	REQUIRE(signal != nullptr);
 	CHECK(signal->is_signal);
+
+	const HaxeMemberInfo *cafe_main = info.find_variable("cafeMain");
+	REQUIRE(cafe_main != nullptr);
+	CHECK(cafe_main->node_path == "Ch2_Cafe/Main");
 
 	Ref<HaxeScript> script;
 	script.instantiate();
@@ -2842,6 +3144,86 @@ TEST_CASE("[Modules][Haxe] iOS builds a static archive the export links into the
 TEST_CASE("[Modules][Haxe] reload on save is on by default") {
 	CHECK(ProjectSettings::get_singleton()->has_setting(HaxeProject::SETTING_RELOAD_ON_SAVE));
 	CHECK(HaxeProject::reload_on_save());
+}
+
+TEST_CASE("[Modules][Haxe] the solution file is a checked hxml file") {
+	const String path = HaxeProject::get_solution_path();
+	CHECK(path.ends_with(".hxml"));
+
+	const bool existed = FileAccess::exists(path);
+	String previous;
+	if (existed) {
+		previous = FileAccess::get_file_as_string(path);
+	}
+	DirAccess::remove_absolute(path);
+	CHECK_FALSE(HaxeProject::has_solution());
+	String error;
+	CHECK_FALSE(HaxeProject::check_solution_file(error));
+	CHECK(error.contains("Create Solution"));
+
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const PackedStringArray previous_defines = settings->get_setting(HaxeProject::SETTING_DEFINES);
+	PackedStringArray defines;
+	defines.push_back("SOLUTION_CHECK=1");
+	settings->set_setting(HaxeProject::SETTING_DEFINES, defines);
+	const String solution = HaxeProject::serialize_solution();
+	CHECK(solution.contains("-cp"));
+	CHECK(solution.contains("-dce"));
+	CHECK(solution.contains("SOLUTION_CHECK=1"));
+	settings->set_setting(HaxeProject::SETTING_DEFINES, previous_defines);
+	HaxeProject::register_project_settings();
+
+	CHECK_EQ(HaxeProject::write_solution_file(), OK);
+	CHECK(HaxeProject::has_solution());
+	CHECK(FileAccess::get_file_as_string(path).contains("-cp"));
+	CHECK(HaxeProject::check_solution_file(error));
+
+	{
+		Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+		REQUIRE(file.is_valid());
+		file->store_string("# comments only\n");
+	}
+	CHECK_FALSE(HaxeProject::check_solution_file(error));
+
+	if (existed) {
+		Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+		if (file.is_valid()) {
+			file->store_string(previous);
+		}
+	} else {
+		DirAccess::remove_absolute(path);
+	}
+}
+
+TEST_CASE("[Modules][Haxe] compiler defines and extra arguments survive a project settings save") {
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	const PackedStringArray previous_defines = settings->get_setting(HaxeProject::SETTING_DEFINES);
+	const PackedStringArray previous_arguments = settings->get_setting(HaxeProject::SETTING_EXTRA_ARGS);
+
+	PackedStringArray defines;
+	defines.push_back("hxscript_allow_hxcpp");
+	defines.push_back("hxscript_keep=StringTools,haxe.ds.StringMap");
+	PackedStringArray arguments;
+	arguments.push_back("--macro keep('IntIterator')");
+	settings->set_setting(HaxeProject::SETTING_DEFINES, defines);
+	settings->set_setting(HaxeProject::SETTING_EXTRA_ARGS, arguments);
+
+	HaxeProject::register_project_settings();
+
+	const String save_path = OS::get_singleton()->get_temp_path().path_join("haxe_project_settings_save_test.godot");
+	CHECK_EQ(settings->save_custom(save_path), OK);
+	const String saved = FileAccess::get_file_as_string(save_path);
+	CHECK(saved.contains("compiler/defines="));
+	CHECK(saved.contains("hxscript_allow_hxcpp"));
+	CHECK(saved.contains("hxscript_keep=StringTools,haxe.ds.StringMap"));
+	CHECK(saved.contains("compiler/extra_arguments="));
+	CHECK_MESSAGE(saved.contains("IntIterator"), saved);
+	CHECK(saved.contains("--macro"));
+	DirAccess::remove_absolute(save_path);
+
+	settings->set_setting(HaxeProject::SETTING_DEFINES, previous_defines);
+	settings->set_setting(HaxeProject::SETTING_EXTRA_ARGS, previous_arguments);
+	HaxeProject::register_project_settings();
 }
 
 TEST_CASE("[Modules][Haxe] the external editor command substitutes its placeholders") {
@@ -2991,6 +3373,40 @@ TEST_CASE("[Modules][Haxe] a GDScript class is parsed into the shared class desc
 	CHECK(died->type == "godot.Signal");
 }
 
+TEST_CASE("[Modules][Haxe] a GDScript property block is not part of the member type") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name LilySprite\n"
+					"extends Sprite2D\n"
+					"var frames: AtlasFrames:\n"
+					"\tget:\n"
+					"\t\treturn atlasFrames\n"
+					"\tset(value):\n"
+					"\t\tatlasFrames = value\n"
+					"var speed: float:\n"
+					"\tget = _get_speed, set = _set_speed\n"
+					"var count: int = 0\n"
+					"var labels: Array[AtlasFrames]\n",
+					"res://lily_sprite.gd", info) == OK);
+	CHECK(info.valid);
+
+	const HaxeMemberInfo *frames = info.find_variable("frames");
+	REQUIRE(frames != nullptr);
+	CHECK(frames->type == "AtlasFrames");
+
+	const HaxeMemberInfo *speed = info.find_variable("speed");
+	REQUIRE(speed != nullptr);
+	CHECK(speed->type == "Float");
+
+	const HaxeMemberInfo *count = info.find_variable("count");
+	REQUIRE(count != nullptr);
+	CHECK(count->type == "Int");
+
+	const HaxeMemberInfo *labels = info.find_variable("labels");
+	REQUIRE(labels != nullptr);
+	CHECK(labels->type == "Array<AtlasFrames>");
+}
+
 TEST_CASE("[Modules][Haxe] a GDScript stub dispatches through the engine bindings") {
 	HaxeClassInfo info;
 	REQUIRE(parse_gdscript_source(
@@ -3034,12 +3450,299 @@ TEST_CASE("[Modules][Haxe] a GDScript stub dispatches through the engine binding
 	CHECK_FALSE(trimmed.contains("function refresh"));
 }
 
+TEST_CASE("[Modules][Haxe] a GDScript identifier that is a Haxe keyword is renamed in the stub") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name DialogApi\n"
+					"extends Node\n"
+					"var function: int = 0\n"
+					"func connectSelectionToFunction(index: int, function: Callable) -> void:\n"
+					"\tpass\n",
+					"res://dialog_api.gd", info) == OK);
+
+	HaxeGDScriptEntry entry;
+	entry.name = "DialogApi";
+	entry.path = "res://dialog_api.gd";
+	entry.declared_base = "Node";
+	entry.native_base = "Node";
+	entry.stub_base = "godot.Node";
+
+	HashSet<String> reserved;
+	const String stub = generate_gdscript_stub(entry, info, reserved);
+	CHECK(stub.contains("function connectSelectionToFunction(index:Int, function_:godot.Callable):Void"));
+	CHECK(stub.contains("\"connectSelectionToFunction\", [index, function_]"));
+	CHECK(stub.contains("public var function_(get, set):Int"));
+	CHECK(stub.contains("getProperty(__hxgodotId, \"function\")"));
+	CHECK_FALSE(stub.contains("function:godot.Callable"));
+	CHECK_FALSE(stub.contains("public var function("));
+}
+
+TEST_CASE("[Modules][Haxe] a GDScript enum becomes a Haxe enum abstract") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name DialogApi\n"
+					"extends Node\n"
+					"enum DialogState { IDLE, TYPING, WAITING_INPUT, SELECTION }\n"
+					"enum Multi {\n"
+					"\tA,\n"
+					"\tB = 5,\n"
+					"\tC,\n"
+					"}\n"
+					"var state: DialogState = DialogState.IDLE\n",
+					"res://dialog_api.gd", info) == OK);
+
+	REQUIRE(info.enums.size() == 2);
+	CHECK(info.enums[0].name == "DialogState");
+	REQUIRE(info.enums[0].entries.size() == 4);
+	CHECK(info.enums[0].entries[0] == "IDLE");
+	CHECK(info.enums[1].name == "Multi");
+	REQUIRE(info.enums[1].entries.size() == 3);
+	CHECK(info.enums[1].entries[1] == "B = 5");
+
+	const HaxeMemberInfo *state = info.find_variable("state");
+	REQUIRE(state != nullptr);
+	CHECK(state->type == "DialogState");
+
+	HaxeGDScriptEntry entry;
+	entry.name = "DialogApi";
+	entry.path = "res://dialog_api.gd";
+	entry.declared_base = "Node";
+	entry.native_base = "Node";
+	entry.stub_base = "godot.Node";
+
+	HashSet<String> reserved;
+	const String stub = generate_gdscript_stub(entry, info, reserved);
+	CHECK(stub.contains("enum abstract DialogState(Int) {"));
+	CHECK(stub.contains("\tvar IDLE;"));
+	CHECK(stub.contains("\tvar WAITING_INPUT;"));
+	CHECK(stub.contains("\tvar B = 5;"));
+	CHECK(stub.contains("@:from public static inline function __hxgodotFromInt(value:Int):DialogState"));
+	CHECK(stub.contains("@:to public inline function __hxgodotToInt():Int"));
+	CHECK(stub.contains("public var state(get, set):DialogState"));
+}
+
+TEST_CASE("[Modules][Haxe] an unannotated GDScript return is Variant (Dynamic)") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name G\n"
+					"extends Node\n"
+					"func untyped():\n"
+					"\treturn 42\n"
+					"func annotated() -> void:\n"
+					"\tpass\n"
+					"func typed() -> int:\n"
+					"\treturn 1\n",
+					"res://g.gd", info) == OK);
+
+	const HaxeFunctionInfo *untyped = info.find_function("untyped");
+	REQUIRE(untyped != nullptr);
+	CHECK(untyped->return_type == "Dynamic");
+	CHECK_FALSE(untyped->is_coroutine);
+
+	const HaxeFunctionInfo *annotated = info.find_function("annotated");
+	REQUIRE(annotated != nullptr);
+	CHECK(annotated->return_type == "Void");
+
+	const HaxeFunctionInfo *typed = info.find_function("typed");
+	REQUIRE(typed != nullptr);
+	CHECK(typed->return_type == "Int");
+}
+
+TEST_CASE("[Modules][Haxe] a GDScript function that awaits is a coroutine") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name G\n"
+					"extends Node\n"
+					"func flat():\n"
+					"\treturn 1\n"
+					"func waits() -> void:\n"
+					"\tawait get_tree().create_timer(1.0).timeout\n"
+					"\tprint(\"done\")\n"
+					"func mentions_only():\n"
+					"\t# we await nothing here\n"
+					"\treturn 2\n",
+					"res://g.gd", info) == OK);
+
+	const HaxeFunctionInfo *waits = info.find_function("waits");
+	REQUIRE(waits != nullptr);
+	CHECK(waits->is_coroutine);
+	CHECK(waits->return_type == "Void");
+
+	const HaxeFunctionInfo *flat = info.find_function("flat");
+	REQUIRE(flat != nullptr);
+	CHECK_FALSE(flat->is_coroutine);
+
+	const HaxeFunctionInfo *mentions_only = info.find_function("mentions_only");
+	REQUIRE(mentions_only != nullptr);
+	CHECK_FALSE(mentions_only->is_coroutine);
+
+	HaxeGDScriptEntry entry;
+	entry.name = "G";
+	entry.path = "res://g.gd";
+	entry.declared_base = "Node";
+	entry.native_base = "Node";
+	entry.stub_base = "godot.Node";
+	HashSet<String> reserved;
+	const String stub = generate_gdscript_stub(entry, info, reserved);
+	CHECK(stub.contains("function waits():hxgodot.Future<Dynamic>"));
+	CHECK(stub.contains("hxgodot.Coroutine.toFuture("));
+	CHECK(stub.contains("function flat():Dynamic"));
+	CHECK(stub.contains("function mentions_only():Dynamic"));
+}
+
+TEST_CASE("[Modules][Haxe] a GDScript inner class becomes a stub type of its owner") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name Api\n"
+					"extends RefCounted\n"
+					"\n"
+					"class ClosedEmitter extends RefCounted:\n"
+					"\tenum State { OPEN, SHUT }\n"
+					"\tsignal closed\n"
+					"\tvar count: int = 0\n"
+					"\n"
+					"\tstatic func label() -> String:\n"
+					"\t\treturn \"closed\"\n"
+					"\n"
+					"\tfunc release() -> void:\n"
+					"\t\tpass\n"
+					"\n"
+					"class Nested:\n"
+					"\tclass Deep:\n"
+					"\t\tfunc ping() -> void:\n"
+					"\t\t\tpass\n"
+					"\n"
+					"static var emitter: ClosedEmitter = ClosedEmitter.new()\n"
+					"static func awaitClosed() -> void:\n"
+					"\tawait emitter.closed\n",
+					"res://api.gd", info) == OK);
+
+	REQUIRE(info.functions.size() == 1);
+	REQUIRE(info.variables.size() == 1);
+	CHECK(info.variables[0].name == "emitter");
+	CHECK(info.variables[0].type == "ClosedEmitter");
+	REQUIRE(info.inner_classes.size() == 3);
+
+	const HaxeInnerClassInfo *emitter = nullptr;
+	const HaxeInnerClassInfo *nested = nullptr;
+	const HaxeInnerClassInfo *deep = nullptr;
+	for (const HaxeInnerClassInfo &inner : info.inner_classes) {
+		if (inner.path == "ClosedEmitter") {
+			emitter = &inner;
+		} else if (inner.path == "Nested") {
+			nested = &inner;
+		} else if (inner.path == "Nested.Deep") {
+			deep = &inner;
+		}
+	}
+	REQUIRE(emitter != nullptr);
+	REQUIRE(nested != nullptr);
+	REQUIRE(deep != nullptr);
+	CHECK(emitter->name == "ClosedEmitter");
+	CHECK(emitter->declared_base == "RefCounted");
+	CHECK(emitter->functions.size() == 2);
+	CHECK(emitter->variables.size() == 2); // The signal and the variable.
+	CHECK(emitter->enums.size() == 1);
+	CHECK(nested->name == "Nested");
+	CHECK(deep->name == "Nested_Deep");
+	CHECK(deep->functions.size() == 1);
+
+	const HaxeFunctionInfo *await_closed = info.find_function("awaitClosed");
+	REQUIRE(await_closed != nullptr);
+	CHECK(await_closed->is_coroutine);
+
+	HaxeGDScriptEntry entry;
+	entry.name = "Api";
+	entry.path = "res://api.gd";
+	entry.declared_base = "RefCounted";
+	entry.native_base = "RefCounted";
+	entry.stub_base = "godot.RefCounted";
+	HashSet<String> reserved;
+	const String stub = generate_gdscript_stub(entry, info, reserved);
+
+	CHECK(stub.contains("public static var emitter(get, set):ClosedEmitter;"));
+	CHECK(stub.contains("class ClosedEmitter extends godot.RefCounted {"));
+	CHECK(stub.contains("public static inline var __hxgodotGdClass:String = \"ClosedEmitter\";"));
+	CHECK(stub.contains("hxgodot.NativeObject.getInnerScript(__hxgodotGdPath, __hxgodotGdClass)"));
+	CHECK(stub.contains("hxgodot.NativeObject.createInnerScriptWrapper(this, __hxgodotGdPath, __hxgodotGdClass, []);"));
+	CHECK(stub.contains("function release():Void"));
+	CHECK(stub.contains("static function label():String"));
+	CHECK(stub.contains("return hxSignal(\"closed\")"));
+	CHECK(stub.contains("enum abstract State(Int)"));
+	CHECK(stub.contains("class Nested_Deep extends godot.RefCounted {"));
+	CHECK(stub.contains("__hxgodotGdClass:String = \"Nested.Deep\";"));
+}
+
+TEST_CASE("[Modules][Haxe] a dotted GDScript type qualifies its engine owner") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name Cam\n"
+					"extends Node\n"
+					"func pan(pos: Vector2, trans: Tween.TransitionType) -> void:\n"
+					"\tpass\n"
+					"var tweens: Array[Tween.TransitionType]\n"
+					"var side: Side\n"
+					"var local: Character.Direction\n",
+					"res://cam.gd", info) == OK);
+
+	const HaxeFunctionInfo *pan = info.find_function("pan");
+	REQUIRE(pan != nullptr);
+	REQUIRE(pan->arguments.size() == 2);
+	CHECK(pan->arguments[0].type == "godot.Vector2");
+	CHECK(pan->arguments[1].type == "Int");
+
+	const HaxeMemberInfo *tweens = info.find_variable("tweens");
+	REQUIRE(tweens != nullptr);
+	CHECK(tweens->type == "Array<Int>");
+
+	const HaxeMemberInfo *side = info.find_variable("side");
+	REQUIRE(side != nullptr);
+	CHECK(side->type == "godot.GD.Side");
+
+	const HaxeMemberInfo *local = info.find_variable("local");
+	REQUIRE(local != nullptr);
+	CHECK(local->type == "Character.Direction");
+}
+
+TEST_CASE("[Modules][Haxe] a GDScript stub gets a Haxe constructor") {
+	HaxeClassInfo info;
+	REQUIRE(parse_gdscript_source(
+					"class_name Hero\n"
+					"extends Node\n"
+					"func _init(id: String = \"\", level: int = 1) -> void:\n"
+					"\tpass\n"
+					"func act() -> void:\n"
+					"\tpass\n",
+					"res://hero.gd", info) == OK);
+
+	HaxeGDScriptEntry entry;
+	entry.name = "Hero";
+	entry.path = "res://hero.gd";
+	entry.declared_base = "Node";
+	entry.native_base = "Node";
+	entry.stub_base = "godot.Node";
+
+	HashSet<String> reserved;
+	const String stub = generate_gdscript_stub(entry, info, reserved);
+	CHECK(stub.contains("public function new(?id:String, ?level:Int):Void"));
+	CHECK(stub.contains("super(hxgodot.NativeObject.SCRIPT_SENTINEL)"));
+	CHECK(stub.contains("hxgodot.NativeObject.createScriptWrapper(this, __hxgodotGdPath, [id, level])"));
+	CHECK_FALSE(stub.contains("function _init("));
+
+	entry.stub_base = "GameRoom";
+	HashSet<String> reserved_chained;
+	const String chained = generate_gdscript_stub(entry, info, reserved_chained);
+	CHECK_FALSE(chained.contains("public function new("));
+	CHECK(chained.contains("function _init("));
+}
+
 TEST_CASE("[Modules][Haxe] completion and lookup see a GDScript global class") {
 	const String dir = make_scratch_dir();
 	const String gd_path = write_source(dir, "hud.gd",
 			"class_name Hud\n"
 			"extends Node2D\n"
 			"signal died\n"
+			"enum Direction { UP, DOWN, LEFT, RIGHT }\n"
 			"@export var health: int = 10\n"
 			"var label: String = \"x\"\n"
 			"static func create_hud(p: int) -> Hud:\n"
@@ -3096,6 +3799,35 @@ TEST_CASE("[Modules][Haxe] completion and lookup see a GDScript global class") {
 	CHECK(instance.has("died"));
 	CHECK(instance.has("position"));
 	CHECK_FALSE(instance.has("create_hud"));
+	CHECK(static_members.has("Direction"));
+
+	const HashSet<String> direction_values = completion_names(
+			"class Main {\n"
+			"\tfunction f() {\n"
+			"\t\tHud.Direction." +
+			mark + "\n"
+				   "\t}\n"
+				   "}\n");
+	CHECK(direction_values.has("UP"));
+	CHECK(direction_values.has("DOWN"));
+	CHECK_FALSE(direction_values.has("refresh"));
+
+	const HashSet<String> import_class = completion_names("import Hu" + mark + "\n");
+	CHECK(import_class.has("Hud"));
+
+	const HashSet<String> import_enum = completion_names("import Hud." + mark + "\n");
+	CHECK(import_enum.has("Direction"));
+
+	const HashSet<String> imported_values = completion_names(
+			"import Hud.Direction;\n"
+			"class Main {\n"
+			"\tfunction f() {\n"
+			"\t\tvar d = " +
+			mark + "\n"
+				   "\t}\n"
+				   "}\n");
+	CHECK(imported_values.has("UP"));
+	CHECK(imported_values.has("DOWN"));
 
 	const HashSet<String> typed = completion_names(
 			"class Main {\n"
@@ -3260,6 +3992,48 @@ TEST_CASE("[Modules][Haxe] a project class extends a library class") {
 	CHECK(method_names.has("_ready"));
 	CHECK(method_names.has("libraryMethod"));
 	CHECK(method_names.has("ownMethod"));
+
+	remove_scratch_dir(dir);
+}
+
+TEST_CASE("[Modules][Haxe] a Haxe script keeps its Haxe parent chain alive") {
+	const String dir = make_scratch_dir();
+	const String source_dir = dir.path_join("source");
+	const String parent_path = write_source(source_dir, "Parent.hx",
+			"package;\n"
+			"import godot.Node2D;\n"
+			"class Parent extends Node2D {\n"
+			"}\n");
+	const String child_path = write_source(source_dir, "Child.hx",
+			"package;\n"
+			"import Parent;\n"
+			"class Child extends Parent {\n"
+			"}\n");
+	SourceDirScope scope(source_dir);
+
+	Ref<HaxeScript> child;
+	child.instantiate();
+	REQUIRE(child->load_source_code(child_path) == OK);
+	REQUIRE(child->is_valid());
+
+	Script *parent_ptr = nullptr;
+	{
+		Ref<Script> base = child->get_base_script();
+		REQUIRE(base.is_valid());
+		parent_ptr = base.ptr();
+	}
+	REQUIRE(parent_ptr != nullptr);
+	Ref<Script> parent = child->get_base_script();
+	CHECK(parent.ptr() == parent_ptr);
+	CHECK(parent->get_path() == parent_path);
+
+	CHECK(child->inherits_script(parent));
+	CHECK(child->get_instance_base_type() == "Node2D");
+	CHECK(parent->get_instance_base_type() == "Node2D");
+	CHECK(parent->get_base_script().is_null());
+
+	Ref<Resource> loaded = ResourceLoader::load(parent_path, "Script");
+	CHECK(loaded.ptr() == parent.ptr());
 
 	remove_scratch_dir(dir);
 }
@@ -3708,5 +4482,65 @@ TEST_CASE("[Modules][Haxe] HaxeAudioStream is written by a producer thread and p
 	CHECK(!playback->is_playing());
 	CHECK(playback->get_playback_position() >= 0.0);
 }
+
+#ifdef TOOLS_ENABLED
+TEST_CASE("[Modules][Haxe] a Haxe function converts to a Callable implicitly") {
+	if (!HaxeSupport::is_available()) {
+		return;
+	}
+	const String dir = HaxeSupport::get_dir();
+	REQUIRE_FALSE(dir.is_empty());
+
+	Ref<FileAccess> file = FileAccess::open(dir.path_join("std").path_join("godot").path_join("Callable.hx"), FileAccess::READ);
+	REQUIRE(file.is_valid());
+	const String source = file->get_as_utf8_string();
+	CHECK(source.find("class CallableImpl {") >= 0);
+	CHECK(source.find("abstract Callable(CallableImpl) {") >= 0);
+	CHECK(source.find("@:forwardStatics") >= 0);
+	CHECK(source.find("fromHaxeFunction1(fn:(Dynamic)->Void)") >= 0);
+	CHECK(source.find("fromHaxeAsyncFunction0(fn:Void->hxgodot.Future<Dynamic>)") >= 0);
+	CHECK(source.find("hxgodot.Coroutine.bridge") >= 0);
+
+	Ref<FileAccess> glue_file = FileAccess::open(dir.path_join("toolchain").path_join("glue.cpp"), FileAccess::READ);
+	REQUIRE(glue_file.is_valid());
+	CHECK(glue_file->get_as_utf8_string().find("\"godot.CallableImpl\"") >= 0);
+}
+
+TEST_CASE("[Modules][Haxe] Haxe warnings are parsed separately from errors") {
+	HaxeBuild::Result result;
+	HaxeBuild::parse_diagnostics(
+			"source/Demo.hx:10: characters 11-39 : Warning : await a timer.timeout\n"
+			"source/Demo.hx:12: characters 3-9 : Unknown identifier : foo\n",
+			Vector<Pair<String, String>>(), result);
+	REQUIRE(result.errors.size() == 1);
+	REQUIRE(result.warnings.size() == 1);
+	CHECK(result.warnings[0].line == 10);
+	CHECK(result.warnings[0].message == "await a timer.timeout");
+	CHECK(result.errors[0].line == 12);
+	CHECK(result.errors[0].message == "Unknown identifier : foo");
+}
+
+TEST_CASE("[Modules][Haxe] the debugger mirrors AssetLibrary registrations into the editor") {
+	Array register_data;
+	register_data.push_back("editor_media");
+	Array paths;
+	paths.push_back("/tmp/hxgodot_editor_media_one");
+	paths.push_back("/tmp/hxgodot_editor_media_two");
+	register_data.push_back(paths);
+	register_data.push_back(false);
+	register_data.push_back(true);
+	CHECK(HaxeAssetLibraryDebuggerPlugin::apply_capture("asset_library:register", register_data));
+
+	AssetLibrary *library = AssetLibrary::get_singleton();
+	REQUIRE(library != nullptr);
+	CHECK(library->has_path("editor_media"));
+	CHECK_EQ(library->get_base_paths("editor_media").size(), 2);
+
+	Array unregister_data;
+	unregister_data.push_back("editor_media");
+	CHECK(HaxeAssetLibraryDebuggerPlugin::apply_capture("asset_library:unregister", unregister_data));
+	CHECK_FALSE(library->has_path("editor_media"));
+}
+#endif
 
 } //namespace TestHaxe

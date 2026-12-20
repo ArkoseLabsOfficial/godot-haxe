@@ -142,7 +142,7 @@ void capture_exception(Dynamic &p_exception) {
 #ifdef HXCPP_STACK_TRACE
 	hx::StackContext *context = hx::StackContext::getCurrent();
 	if (context != nullptr) {
-		context->beginCatch(true);
+		context->beginCatch(false);
 		Array<String> frames = Array_obj<String>::__new();
 		context->getCurrentExceptionStackAsStrings(frames);
 		std::string trace;
@@ -369,7 +369,7 @@ int kind_for_class_name(const char *p_name) {
 	if (strcmp(p_name, "godot.RID") == 0) {
 		return HXG_RID;
 	}
-	if (strcmp(p_name, "godot.Callable") == 0) {
+	if (strcmp(p_name, "godot.CallableImpl") == 0) {
 		return HXG_CALLABLE;
 	}
 	if (strcmp(p_name, "godot.Signal") == 0) {
@@ -1273,7 +1273,7 @@ Dynamic wrap_engine_object(int64_t p_object, bool p_pin, bool p_take_reference) 
 }
 
 Dynamic make_callable_from_object(int64_t p_object, const String &p_method) {
-	hx::Class cls = resolve_class("godot.Callable");
+	hx::Class cls = resolve_class("godot.CallableImpl");
 	if (cls.mPtr == nullptr) {
 		return null();
 	}
@@ -1285,7 +1285,7 @@ Dynamic make_callable_from_object(int64_t p_object, const String &p_method) {
 }
 
 Dynamic make_callable_from_handle(int64_t p_handle) {
-	hx::Class cls = resolve_class("godot.Callable");
+	hx::Class cls = resolve_class("godot.CallableImpl");
 	if (cls.mPtr == nullptr) {
 		return null();
 	}
@@ -1297,7 +1297,7 @@ Dynamic make_callable_from_handle(int64_t p_handle) {
 }
 
 Dynamic make_callable_from_closure(int64_t p_closure) {
-	hx::Class cls = resolve_class("godot.Callable");
+	hx::Class cls = resolve_class("godot.CallableImpl");
 	if (cls.mPtr == nullptr) {
 		return null();
 	}
@@ -2083,10 +2083,6 @@ extern "C" HXGODOT_EXPORT int hxgodot_set_field(int64_t p_object_id, const char 
 		return 2;
 	}
 	try {
-		Dynamic member = field_of(instance->value, p_name);
-		if (member.mPtr == nullptr) {
-			return 1;
-		}
 		instance->value->__SetField(String(p_name), hx::Val(from_abi(*p_value)), HX_PROP_ALWAYS);
 		return 0;
 	} catch (Dynamic error) {

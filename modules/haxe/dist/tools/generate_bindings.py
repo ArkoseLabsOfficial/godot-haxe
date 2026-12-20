@@ -301,6 +301,24 @@ SPECIAL_BODY = {
 		return callable;
 	}
 
+	public static function fromAsyncFunction(fn:Dynamic):godot.Callable {
+		return fromFunction(function() {
+			return hxgodot.Coroutine.bridge(fn());
+		});
+	}
+
+	public static function fromAsyncFunction1(fn:Dynamic):godot.Callable {
+		return fromFunction(function(a:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a));
+		});
+	}
+
+	public static function fromAsyncFunction2(fn:Dynamic):godot.Callable {
+		return fromFunction(function(a:Dynamic, b:Dynamic) {
+			return hxgodot.Coroutine.bridge(fn(a, b));
+		});
+	}
+
 	@:noCompletion inline function __initFields():Void {
 		kind = 0;
 		objectId = "";
@@ -328,6 +346,64 @@ SPECIAL_BODY = {
 	}
 """,
 }
+CALLABLE_IMPL = "CallableImpl"
+CALLABLE_IMPLICIT_ARITY = 8
+
+
+def callable_abstract():
+    """The `abstract Callable` that wraps `CallableImpl`."""
+    lines = [
+        "",
+        "/**",
+        " * A Callable: an object method, an engine handle, or a Haxe function.",
+        " *",
+        " * A Haxe function can be passed wherever the engine expects a `Callable`",
+        " * (`button.pressed.connect(on_pressed)`); it is wrapped with",
+        " * `Callable.fromFunction`. A function returning a `hxgodot.Future` (an",
+        " * `@:async` function) is wrapped with `Callable.fromAsyncFunction`, so a",
+        " * GDScript `await callback.call()` waits for it like it waits for a GDScript",
+        " * coroutine. Functions of up to %d arguments are covered; for more, call" % CALLABLE_IMPLICIT_ARITY,
+        " * `Callable.fromFunction` yourself.",
+        " *",
+        " * The value itself is a `CallableImpl`; the abstract only adds the implicit",
+        " * conversion, so the runtime representation stays the same.",
+        " */",
+        "@:forward",
+        "@:forwardStatics",
+        "abstract Callable(%s) {" % CALLABLE_IMPL,
+        "\tinline public function new() {",
+        "\t\tthis = new %s();" % CALLABLE_IMPL,
+        "\t}",
+    ]
+    for arity in range(CALLABLE_IMPLICIT_ARITY + 1):
+        params = ", ".join("Dynamic" for _ in range(arity))
+        args = ", ".join("a%d" % i for i in range(arity))
+        fn_type = "Void->hxgodot.Future<Dynamic>" if arity == 0 else "(%s)->hxgodot.Future<Dynamic>" % params
+        lines.append("")
+        lines.append(
+            "\t@:noCompletion @:from static function fromHaxeAsyncFunction%d(fn:%s):Callable {" % (arity, fn_type)
+        )
+        lines.append(
+            "\t\treturn cast %s.fromFunction(function(%s) {"
+            % (
+                CALLABLE_IMPL,
+                ", ".join("a%d:Dynamic" % i for i in range(arity)),
+            )
+        )
+        lines.append("\t\t\treturn hxgodot.Coroutine.bridge(fn(%s));" % args)
+        lines.append("\t\t});")
+        lines.append("\t}")
+    for arity in range(CALLABLE_IMPLICIT_ARITY + 1):
+        params = ", ".join("Dynamic" for _ in range(arity))
+        fn_type = "Void->Void" if arity == 0 else "(%s)->Void" % params
+        lines.append("")
+        lines.append("\t@:noCompletion @:from static function fromHaxeFunction%d(fn:%s):Callable {" % (arity, fn_type))
+        lines.append("\t\treturn cast %s.fromFunction(fn);" % CALLABLE_IMPL)
+        lines.append("\t}")
+    lines.append("}")
+    return lines
+
+
 for _packed in PACKED_ARRAYS:
     SPECIAL_BODY[_packed] = """
 	public static function fromArray(values:Array<Dynamic>):godot.%s {
@@ -1127,18 +1203,19 @@ class Generator:
         name = cls["name"]
         is_builtin = name in PRIMARY_MEMBERS or name in SPECIAL_FIELDS
         base = cls.get("inherits")
+        class_name = CALLABLE_IMPL if name == "Callable" else name
         out = [HEADER % self.version, "package godot;", "", "import hxgodot.Native;", ""]
 
         owns_value = name in PRIMARY_MEMBERS
         if is_builtin:
             out.append("@:keep")
-            out.append("class %s%s {" % (name, " implements hxgodot.ValueOwner" if owns_value else ""))
+            out.append("class %s%s {" % (class_name, " implements hxgodot.ValueOwner" if owns_value else ""))
         elif base:
             out.append("@:keep")
-            out.append("class %s extends godot.%s {" % (name, base))
+            out.append("class %s extends godot.%s {" % (class_name, base))
         else:
             out.append("@:keep")
-            out.append("class %s extends hxgodot.NativeObject implements hxgodot.ValueOwner {" % name)
+            out.append("class %s extends hxgodot.NativeObject implements hxgodot.ValueOwner {" % class_name)
 
         signature, body = (
             CONSTRUCTORS.get(name, ("", []))
@@ -1157,12 +1234,16 @@ class Generator:
             out.append("\tpublic static function instance():godot.%s {" % name)
             out.append('\t\treturn cast Native.singleton("%s");' % singleton)
             out.append("\t}")
-            out.append("")
-            out.append("\t/** The engine singleton instance (same as `instance()`). */")
-            out.append("\tpublic static var singleton(get, never):godot.%s;" % name)
-            out.append("\t@:noCompletion static function get_singleton():godot.%s {" % name)
-            out.append('\t\treturn cast Native.singleton("%s");' % singleton)
-            out.append("\t}")
+            accessor_taken = any(method.get("name") == "get_singleton" for method in cls.get("methods", [])) or any(
+                prop.get("name") == "singleton" for prop in cls.get("properties", [])
+            )
+            if not accessor_taken:
+                out.append("")
+                out.append("\t/** The engine singleton instance (same as `instance()`). */")
+                out.append("\tpublic static var singleton(get, never):godot.%s;" % name)
+                out.append("\t@:noCompletion static function get_singleton():godot.%s {" % name)
+                out.append('\t\treturn cast Native.singleton("%s");' % singleton)
+                out.append("\t}")
 
         for member in PRIMARY_MEMBERS.get(name, []):
             member_type = MEMBER_TYPES.get(name, {}).get(member, "Float")
@@ -1316,6 +1397,8 @@ class Generator:
                 )
 
         out.append("}")
+        if name == "Callable":
+            out.extend(callable_abstract())
         return "\n".join(out) + "\n"
 
     def value_member(self, member, member_type):

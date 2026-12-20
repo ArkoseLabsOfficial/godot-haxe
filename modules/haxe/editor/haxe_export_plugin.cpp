@@ -560,11 +560,34 @@ void HaxeExportPlugin::_get_export_options(const Ref<EditorExportPlatform> &p_ex
 			PackedStringArray()));
 }
 
+bool HaxeExportPlugin::supports_platform(const Ref<EditorExportPlatform> &p_export_platform) const {
+	if (p_export_platform.is_null()) {
+		return false;
+	}
+	const String target = p_export_platform->get_os_name();
+	return target == "Android" || target == "Web" || target == "iOS" || target == OS::get_singleton()->get_name();
+}
+
+Dictionary HaxeExportPlugin::_get_export_options_overrides(const Ref<EditorExportPlatform> &p_export_platform) const {
+	Dictionary overrides;
+	if (!p_export_platform.is_valid() || p_export_platform->get_os_name() != "Web") {
+		return overrides;
+	}
+	if (HaxeProject::scan_sources().is_empty() && HaxeProject::get_library_global_classes().is_empty()) {
+		return overrides;
+	}
+	overrides["variant/extensions_support"] = true;
+	return overrides;
+}
+
 String HaxeExportPlugin::_get_export_option_warning(const Ref<EditorExportPlatform> &p_export_platform, const String &p_option_name) const {
-	(void)p_export_platform;
 	const Ref<EditorExportPreset> preset = get_export_preset();
 	if (preset.is_null() || !preset->has(p_option_name)) {
 		return String();
+	}
+	if (p_option_name == "variant/extensions_support" && p_export_platform.is_valid() &&
+			p_export_platform->get_os_name() == "Web") {
+		return "Always enabled for a project with Haxe scripts: the compiled Haxe code is a WebAssembly side module that the page loads at run time, which needs a template with dynamic linking.";
 	}
 	if (p_option_name == HAXE_OPTION_DEFINES) {
 		for (const String &define : haxe_preset_string_list(preset->get(p_option_name))) {
@@ -620,6 +643,11 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 	}
 
 	if (HaxeProject::scan_sources().is_empty() && HaxeProject::get_library_global_classes().is_empty()) {
+		return;
+	}
+	String solution_error;
+	if (!HaxeProject::check_solution_file(solution_error)) {
+		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"), solution_error);
 		return;
 	}
 
@@ -710,7 +738,7 @@ void HaxeExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_d
 	} else if (web) {
 		if (preset.is_valid() && !(bool)preset->get("variant/extensions_support")) {
 			platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, TTR("Haxe"),
-					TTR("This project uses Haxe, whose game code is a WebAssembly module loaded at run time, but the preset was exported without 'Extensions Support'. Enable it in the web preset so a template with dynamic linking is used."));
+					TTR("This project uses Haxe, whose game code is a WebAssembly side module loaded at run time, but 'Extensions Support' resolved to false, so a template with dynamic linking would not be used. The Haxe module enables that preset option automatically with '_get_export_options_overrides()'; another export plugin overriding it back would cause this."));
 			return;
 		}
 
@@ -961,6 +989,9 @@ void HaxeExportPlugin::_export_file(const String &p_path, const String &p_type, 
 	(void)p_features;
 
 	if (!metadata_packaged || p_path.get_extension().to_lower() != "hx") {
+		return;
+	}
+	if (!HaxeProject::is_source_file(p_path)) {
 		return;
 	}
 	const Vector<uint8_t> stub = String("\n").to_utf8_buffer();

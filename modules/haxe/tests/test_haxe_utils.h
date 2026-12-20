@@ -51,6 +51,16 @@ private:
 	Variant previous;
 };
 
+class SourceDirsScope {
+public:
+	explicit SourceDirsScope(const PackedStringArray &p_dirs);
+	~SourceDirsScope();
+
+private:
+	bool had_setting = false;
+	Variant previous;
+};
+
 class HaxelibDirScope {
 public:
 	explicit HaxelibDirScope(const String &p_dir);

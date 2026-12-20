@@ -1026,6 +1026,11 @@ private:
 		member.exported = has_meta(p_metadata, "@:export") || has_meta(p_metadata, "@:exported") || has_export_hint;
 		member.group = meta_argument(p_metadata, p_arguments, "@:exportGroup");
 		member.subgroup = meta_argument(p_metadata, p_arguments, "@:exportSubgroup");
+		if (has_meta(p_metadata, "@:getNode")) {
+			member.node_path = meta_argument(p_metadata, p_arguments, "@:getNode");
+		} else if (has_meta(p_metadata, "@:get_node")) {
+			member.node_path = meta_argument(p_metadata, p_arguments, "@:get_node");
+		}
 
 		if (has_meta(p_metadata, "@:exportRange")) {
 			member.hint = PROPERTY_HINT_RANGE;

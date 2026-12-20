@@ -3733,6 +3733,15 @@ TEST_CASE("[SceneTree][CodeEdit] completion") {
 	SceneTree::get_singleton()->get_root()->add_child(code_edit);
 	code_edit->grab_focus();
 
+	SUBCASE("[CodeEdit] completion after a Haxe metadata colon is kept") {
+		code_edit->set_code_completion_enabled(true);
+		code_edit->set_text("@:");
+		code_edit->set_caret_column(2);
+		code_edit->add_code_completion_option(CodeEdit::CodeCompletionKind::KIND_PLAIN_TEXT, "export", "export");
+		code_edit->update_code_completion_options(true);
+		CHECK(code_edit->get_code_completion_options().size() == 1);
+	}
+
 	SUBCASE("[CodeEdit] auto brace completion") {
 		code_edit->set_auto_brace_completion_enabled(true);
 		CHECK(code_edit->is_auto_brace_completion_enabled());

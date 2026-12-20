@@ -30,6 +30,7 @@
 
 #include "haxe_runtime.h"
 
+#include "haxe_gdscript.h"
 #include "haxe_support.h"
 
 #include "core/config/engine.h"
@@ -771,6 +772,9 @@ int HaxeRuntime::host_utility(const char *p_op, int64_t p_object, const char *p_
 			Ref<Script> script = object->get_script();
 			if (script.is_valid()) {
 				name = script->get_global_name();
+				if (name.is_empty()) {
+					name = HaxeGDScriptLibrary::get_singleton()->get_inner_class_name(script);
+				}
 			}
 		}
 		HxValueHolder &holder = holder_for(name);
