@@ -356,6 +356,32 @@ jobs:
         run: |
           haxelib setup ~/haxelib
           haxelib install hxcpp --quiet
+          hxcpp_dir=$(haxelib path hxcpp | head -n 1)
+          python3 - "$hxcpp_dir" <<'PY'
+          import pathlib
+          import sys
+
+          path = pathlib.Path(sys.argv[1]) / "toolchain" / "iphonesim-toolchain.xml"
+          text = path.read_text()
+          i386 = '<flag value="i386" unless="HXCPP_M64"/>'
+          x86_64 = '<flag value="x86_64" if="HXCPP_M64"/>'
+          arm64 = '<flag value="arm64" if="HXCPP_ARM64"/>'
+          new_i386 = '<flag value="i386" unless="HXCPP_M64 || HXCPP_ARM64"/>'
+          new_x86_64 = '<flag value="x86_64" if="HXCPP_M64" unless="HXCPP_ARM64"/>'
+          if i386 in text:
+              text = text.replace(i386, new_i386)
+          elif new_i386 not in text:
+              raise SystemExit("Unsupported hxcpp iphonesim toolchain: i386 arch rule not found")
+          if x86_64 in text:
+              text = text.replace(x86_64, new_x86_64)
+          elif new_x86_64 not in text:
+              raise SystemExit("Unsupported hxcpp iphonesim toolchain: x86_64 arch rule not found")
+          if arm64 not in text:
+              text = text.replace(new_x86_64, new_x86_64 + "\n  " + arm64)
+          text = text.replace("-miphoneos-version-min", "-mios-simulator-version-min")
+          text = text.replace('libtool"', 'libtool -no_warning_for_no_symbols"')
+          path.write_text(text)
+          PY
 
       - name: Configure the example for iOS
         run: |
