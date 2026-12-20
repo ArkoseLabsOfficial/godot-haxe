@@ -167,6 +167,12 @@ jobs:
           editor=$(ls bin/godot.windows.editor*.exe | head -n 1)
           "$editor" --headless --test --test-case="*Haxe*"
 
+      - name: Upload the Windows editor
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: haxe-windows-editor
+          path: bin/godot.windows.editor*.exe
+
   example-compile:
     runs-on: ubuntu-24.04
     name: 🧩 Example project compiles
