@@ -3126,6 +3126,7 @@ TEST_CASE("[Modules][Haxe] iOS builds a static archive the export links into the
 	const Vector<String> simulator = HaxeBuild::ios_compiler_defines(true);
 	CHECK(simulator.has("ios"));
 	CHECK(simulator.has("simulator"));
+	CHECK(simulator.has("HXCPP_M64"));
 	CHECK(simulator.has("HXCPP_ARM64"));
 	CHECK(HaxeProject::is_ios_target(HaxeProject::IOS_SIMULATOR_TARGET));
 	CHECK(HaxeProject::is_ios_simulator_target(HaxeProject::IOS_SIMULATOR_TARGET));

@@ -1551,6 +1551,8 @@ Vector<String> HaxeBuild::ios_compiler_defines(bool p_simulator) {
 	if (p_simulator) {
 		arguments.push_back("-D");
 		arguments.push_back("simulator");
+		arguments.push_back("-D");
+		arguments.push_back("HXCPP_M64");
 	}
 	arguments.push_back("-D");
 	arguments.push_back("HXCPP_ARM64");
