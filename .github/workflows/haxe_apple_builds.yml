@@ -56,10 +56,11 @@ jobs:
       - name: Setup Vulkan SDK
         id: vulkan-sdk
         run: |
-          if sh misc/scripts/install_vulkan_sdk_macos.sh; then
+          if sh misc/scripts/install_vulkan_sdk_macos.sh &&
+             find "$HOME/VulkanSDK" -name libMoltenVK.a -print -quit | grep -q .; then
             echo "VULKAN_ENABLED=yes" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::macOS: Vulkan SDK installation failed, building without Vulkan support."
+            echo "::warning::macOS: Vulkan SDK installation failed or has no MoltenVK, building without Vulkan support."
             echo "VULKAN_ENABLED=no" >> "$GITHUB_OUTPUT"
           fi
         continue-on-error: true
