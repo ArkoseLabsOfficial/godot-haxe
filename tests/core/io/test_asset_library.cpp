@@ -106,6 +106,7 @@ TEST_CASE("[AssetLibrary] res:// and user:// roots stay virtual") {
 	CHECK_EQ(library->get_path("testrelative"), "res://assets");
 
 	const String user_root = "user://asset_library_test";
+	OS::get_singleton()->ensure_user_data_dir();
 	DirAccess::make_dir_recursive_absolute(user_root);
 	const String mixed_name = "mixed_asset_library_test.txt";
 	{

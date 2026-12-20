@@ -121,6 +121,7 @@ jobs:
       # uses) is exercised.
       - name: Run the engine and Haxe tests
         run: |
+          set -o pipefail
           ./bin/godot.macos.editor.arm64 --headless --test --force-colors 2>&1 | tee macos-tests.log
 
       - name: Compilation (template_release)
@@ -184,6 +185,12 @@ jobs:
           	}
           }
           EOF
+          cat > /tmp/haxe-macos-e2e/haxe_macos_e2e.hxml <<'EOF'
+          -cp
+          source
+          -dce
+          full
+          EOF
           cat > /tmp/haxe-macos-e2e/main.tscn <<'EOF'
           [gd_scene format=3]
 
@@ -225,6 +232,7 @@ jobs:
 
       - name: Run the exported game
         run: |
+          set -o pipefail
           rm -rf /tmp/haxe-macos-e2e/run
           mkdir -p /tmp/haxe-macos-e2e/run
           unzip -q /tmp/haxe-macos-e2e/export/Game.zip -d /tmp/haxe-macos-e2e/run
