@@ -268,9 +268,21 @@ jobs:
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
+      - name: Setup Vulkan SDK
+        id: vulkan-sdk
+        run: |
+          if sh misc/scripts/install_vulkan_sdk_macos.sh &&
+             find "$HOME/VulkanSDK" -path '*/MoltenVK.xcframework/ios-arm64/libMoltenVK.a' -print -quit | grep -q .; then
+            echo "VULKAN_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::iOS: Vulkan SDK installation failed or has no MoltenVK iOS slice, building without Vulkan support."
+            echo "VULKAN_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+        continue-on-error: true
+
       - name: Compilation (simulator library)
         run: |
-          scons platform=ios target=template_release arch=arm64 simulator=yes module_text_server_fb_enabled=yes
+          scons platform=ios target=template_release arch=arm64 simulator=yes module_text_server_fb_enabled=yes vulkan=${{ steps.vulkan-sdk.outputs.VULKAN_ENABLED }}
 
       - name: Compilation (template_release)
         uses: ./.github/actions/godot-build
@@ -278,7 +290,7 @@ jobs:
           # `generate_bundle=yes` assembles the Xcode framework bundle
           # (`libgodot.ios.xcframework`) and zips it, which is what the editor
           # installs as `ios.zip` and links into a game.
-          scons-flags: module_text_server_fb_enabled=yes arch=arm64 generate_bundle=yes
+          scons-flags: module_text_server_fb_enabled=yes arch=arm64 generate_bundle=yes vulkan=${{ steps.vulkan-sdk.outputs.VULKAN_ENABLED }}
           platform: ios
           target: template_release
 
@@ -303,7 +315,14 @@ jobs:
           test -n "$sim_lib"
           lipo -info "$sim_lib"
           lipo -info "$sim_lib" | grep -q arm64
-          echo "The iOS template contains the Haxe module and an arm64 simulator library."
+          device_lib=$(find /tmp/ios-template -path '*release.xcframework/ios-arm64/libgodot.a' | head -n 1)
+          test -n "$device_lib"
+          lipo -info "$device_lib"
+          if [ "${{ steps.vulkan-sdk.outputs.VULKAN_ENABLED }}" = "yes" ]; then
+            test -d /tmp/ios-template/MoltenVK.xcframework
+            echo "The iOS template bundles MoltenVK.xcframework."
+          fi
+          echo "The iOS template contains the Haxe module plus device and simulator libraries."
 
       - name: Upload the iOS template
         uses: ./.github/actions/upload-artifact
