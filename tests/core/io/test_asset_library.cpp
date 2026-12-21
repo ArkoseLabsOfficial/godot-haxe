@@ -200,6 +200,7 @@ TEST_CASE("[AssetLibrary] Runtime preview folder and prefix localization") {
 	DirAccess::remove_absolute(base);
 }
 
+#ifdef TOOLS_ENABLED
 TEST_CASE("[Editor][AssetLibrary] Editor preview folder and safe path reporting") {
 	AssetLibrary *library = AssetLibrary::get_singleton();
 	REQUIRE(library != nullptr);
@@ -281,6 +282,7 @@ TEST_CASE("[Editor][AssetLibrary] Editor preview folder and safe path reporting"
 	DirAccess::remove_absolute(base.path_join("preview.txt"));
 	DirAccess::remove_absolute(base);
 }
+#endif
 
 TEST_CASE("[AssetLibrary] Multiple roots are searched in order") {
 	AssetLibrary *library = AssetLibrary::get_singleton();

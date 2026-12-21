@@ -30,6 +30,9 @@ jobs:
     name: 📦 Publish the Haxe templates
     needs: [builds, apple]
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Download the desktop, web and Android templates
         uses: ./.github/actions/download-artifact
         with:

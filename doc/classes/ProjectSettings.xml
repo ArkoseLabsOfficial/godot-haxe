@@ -1342,6 +1342,8 @@
 		<member name="haxe/source_directory" type="String" setter="" getter="" default="&quot;source&quot;">
 			Directory that contains the project's Haxe sources, relative to the project root (or an absolute path). It is the compiler's first class path and the root the editor scans for [code].hx[/code] scripts, so a class in the default package is found directly below it.
 		</member>
+		<member name="haxe/source_dirs" type="Array" setter="" getter="" default="[]">
+		</member>
 		<member name="haxe/toolchain/haxe_executable" type="String" setter="" getter="">
 			Haxe compiler command. It is resolved from [code]PATH[/code] and normally does not need to be changed; set an absolute path to use a specific installation. This setting is hidden from the Project Settings dialog.
 		</member>
