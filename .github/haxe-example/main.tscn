@@ -1,6 +1,79 @@
-[gd_scene format=3]
+[gd_scene load_steps=2 format=3]
 
 [ext_resource type="Script" path="res://source/Main.hx" id="1_main"]
 
-[node name="Main" type="Node2D"]
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 script = ExtResource("1_main")
+
+[node name="Margin" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 32
+theme_override_constants/margin_top = 32
+theme_override_constants/margin_right = 32
+theme_override_constants/margin_bottom = 32
+
+[node name="Layout" type="VBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 30
+text = "Haxe + Godot"
+
+[node name="Message" type="Label" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "Press a button to see Haxe code update this text."
+autowrap_mode = 3
+
+[node name="Counter" type="Label" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "Clicks: 0   Speed: 12"
+
+[node name="Buttons" type="GridContainer" parent="Margin/Layout"]
+layout_mode = 2
+columns = 2
+theme_override_constants/h_separation = 12
+theme_override_constants/v_separation = 12
+
+[node name="Click" type="Button" parent="Margin/Layout/Buttons"]
+layout_mode = 2
+text = "Click me"
+
+[node name="ChangeText" type="Button" parent="Margin/Layout/Buttons"]
+layout_mode = 2
+text = "Change text"
+
+[node name="Reset" type="Button" parent="Margin/Layout/Buttons"]
+layout_mode = 2
+text = "Reset"
+
+[node name="ExportLogs" type="Button" parent="Margin/Layout/Buttons"]
+layout_mode = 2
+text = "Export logs"
+
+[node name="LogStatus" type="Label" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = "Logs: user://logs/godot.log  ->  export writes user://haxe-example-log.txt"
+autowrap_mode = 3
+
+[node name="LogPreview" type="Label" parent="Margin/Layout"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_font_sizes/font_size = 14
+text = ""
+autowrap_mode = 3

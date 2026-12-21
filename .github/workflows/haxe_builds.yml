@@ -211,6 +211,12 @@ jobs:
           find .github/haxe-example/.godot/haxe -name '*.dso' -print
           test -n "$(find .github/haxe-example/.godot/haxe -name '*.dso' -print -quit || true)"
 
+      - name: Run the example smoke test
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/haxe-example-data"
+          ./bin/godot.linuxbsd.editor.dev.x86_64 --headless --path .github/haxe-example -- --smoke-test 2>&1 | tee haxe-example-smoke.log
+          grep -q 'haxe-example smoke=ok' haxe-example-smoke.log
+
   # Export templates from this tree, for every platform the module claims to
   # support. The template files are what carries the language into an exported
   # game, so a template without the module cannot run a Haxe project.

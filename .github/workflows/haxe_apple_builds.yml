@@ -385,10 +385,10 @@ jobs:
 
       - name: Configure the example for iOS
         run: |
-          cat > .github/haxe-example/export_presets.cfg <<'EOF'
+          cat > .github/haxe-example/export_presets.cfg <<EOF
           [preset.0]
 
-          name="iOS"
+          name="iOS Simulator"
           platform="iOS"
           dedicated_server=false
           custom_features=""
@@ -406,51 +406,89 @@ jobs:
           application/version="1.0"
           application/export_project_only=true
           application/delete_old_export_files_unconditionally=true
+          user_data/accessible_from_files_app=true
+          user_data/accessible_from_itunes_sharing=true
           haxe/ios_simulator=true
-          EOF
-          cat >> .github/haxe-example/export_presets.cfg <<EOF
+          custom_template/release="${PWD}/ios-template/godot_ios.zip"
+
+          [preset.1]
+
+          name="iOS Device"
+          platform="iOS"
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          script_export_mode=2
+
+          [preset.1.options]
+
+          application/app_store_team_id="0000000000"
+          application/bundle_identifier="com.example.haxee2e"
+          application/short_version="1.0"
+          application/version="1.0"
+          application/export_project_only=true
+          application/delete_old_export_files_unconditionally=true
+          user_data/accessible_from_files_app=true
+          user_data/accessible_from_itunes_sharing=true
+          haxe/ios_simulator=false
           custom_template/release="${PWD}/ios-template/godot_ios.zip"
           EOF
           cat >> .github/haxe-example/project.godot <<'EOF'
 
+          [rendering]
+
           renderer/rendering_method="gl_compatibility"
           renderer/rendering_method.mobile="gl_compatibility"
           EOF
-          tail -5 .github/haxe-example/project.godot
+          tail -8 .github/haxe-example/project.godot
 
       - name: Export the example (project files only)
         run: |
           chmod +x bin/godot.macos.editor.arm64
-          mkdir -p /tmp/ios-example
+          mkdir -p /tmp/ios-example/simulator /tmp/ios-example/device
           cat .github/haxe-example/export_presets.cfg
           ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --import
-          ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --export-release "iOS" /tmp/ios-example/Game
-          ls -lR /tmp/ios-example | head -40
+          ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --export-release "iOS Simulator" /tmp/ios-example/simulator/Game
+          ./bin/godot.macos.editor.arm64 --headless --path .github/haxe-example --export-release "iOS Device" /tmp/ios-example/device/Game
+          ls -lR /tmp/ios-example | head -80
 
       - name: Verify the example compiled and was linked for iOS
         run: |
-          archive=$(find .github/haxe-example/.godot/haxe -path '*/builds/*' -name '*.a' -print -quit || true)
-          echo "Archive: $archive"
-          test -n "$archive"
-          file "$archive"
-          file "$archive" | grep -q 'ar archive'
-          pbx=$(find /tmp/ios-example -name project.pbxproj -print -quit || true)
-          echo "Xcode project: $pbx"
-          test -n "$pbx"
-          grep -q -- '-force_load' "$pbx"
-          grep -q "$(basename "$archive")" "$pbx"
-          echo "The example compiled and linked for iOS."
+          sim_archive=$(find .github/haxe-example/.godot/haxe -path '*/ios-simulator/builds/*' -name '*.a' -print -quit || true)
+          device_archive=$(find .github/haxe-example/.godot/haxe -path '*/ios/builds/*' -name '*.a' -print -quit || true)
+          echo "Simulator archive: $sim_archive"
+          echo "Device archive: $device_archive"
+          test -n "$sim_archive"
+          test -n "$device_archive"
+          file "$sim_archive"
+          file "$device_archive"
+          file "$sim_archive" | grep -q 'ar archive'
+          file "$device_archive" | grep -q 'ar archive'
+          sim_pbx=$(find /tmp/ios-example/simulator -name project.pbxproj -print -quit || true)
+          device_pbx=$(find /tmp/ios-example/device -name project.pbxproj -print -quit || true)
+          echo "Simulator Xcode project: $sim_pbx"
+          echo "Device Xcode project: $device_pbx"
+          test -n "$sim_pbx"
+          test -n "$device_pbx"
+          grep -q -- '-force_load' "$sim_pbx"
+          grep -q -- '-force_load' "$device_pbx"
+          grep -q "$(basename "$sim_archive")" "$sim_pbx"
+          grep -q "$(basename "$device_archive")" "$device_pbx"
+          echo "The example compiled and was linked for the iOS simulator and device."
 
       - name: Build the simulator app
         run: |
-          xcodebuild -project /tmp/ios-example/Game.xcodeproj -scheme Game \
+          xcodebuild -project /tmp/ios-example/simulator/Game.xcodeproj -scheme Game \
             -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            -derivedDataPath /tmp/ios-example/build build \
+            -derivedDataPath /tmp/ios-example/simulator/build build \
             CODE_SIGNING_ALLOWED=NO
-          app=$(find /tmp/ios-example/build/Build/Products -maxdepth 2 -name 'Game.app' -print -quit)
-          echo "App: $app"
+          app=$(find /tmp/ios-example/simulator/build/Build/Products -maxdepth 2 -name 'Game.app' -print -quit)
+          echo "Simulator app: $app"
           test -n "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" /tmp/ios-example/Game-simulator.zip
           ls -l /tmp/ios-example/Game-simulator.zip
@@ -460,3 +498,33 @@ jobs:
         with:
           name: haxe-ios-simulator
           path: /tmp/ios-example/Game-simulator.zip
+
+      - name: Build the device app and package the IPA
+        run: |
+          xcodebuild -project /tmp/ios-example/device/Game.xcodeproj -scheme Game \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath /tmp/ios-example/device/build build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          app=$(find /tmp/ios-example/device/build/Build/Products -maxdepth 2 -name 'Game.app' -print -quit)
+          echo "Device app: $app"
+          test -n "$app"
+          binary=$(find "$app" -maxdepth 1 -type f -perm -u+x -print -quit)
+          echo "Device binary: $binary"
+          test -n "$binary"
+          file "$binary"
+          xcrun vtool -show-build "$binary" | grep -Eq 'platform IOS[[:space:]]*$'
+          plutil -extract UIFileSharingEnabled raw "$app/Info.plist" | grep -q true
+          plutil -extract LSSupportsOpeningDocumentsInPlace raw "$app/Info.plist" | grep -q true
+          mkdir -p /tmp/ios-example/ipa/Payload
+          ditto "$app" /tmp/ios-example/ipa/Payload/Game.app
+          (cd /tmp/ios-example/ipa && ditto -c -k --sequesterRsrc --keepParent Payload /tmp/ios-example/Game.ipa)
+          unzip -l /tmp/ios-example/Game.ipa | grep -q "Payload/Game.app/$(basename "$binary")"
+          ls -l /tmp/ios-example/Game.ipa
+
+      - name: Upload the device IPA
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: haxe-ios-device
+          path: /tmp/ios-example/Game.ipa
