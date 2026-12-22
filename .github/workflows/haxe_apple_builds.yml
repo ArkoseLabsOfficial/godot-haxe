@@ -1,7 +1,24 @@
 name: 🍏 Haxe macOS and iOS Builds
 on:
   workflow_call:
+    inputs:
+      macos_runner:
+        description: "ARM64 macOS runner label"
+        required: false
+        type: string
+        default: "macos-26"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "ARM64 macOS runner label"
+        required: true
+        type: choice
+        default: "macos-26"
+        options:
+          - macos-26
+          - macos-15
+          - macos-latest
+          - xcode-27
 
 env:
   HAXE_VERSION: 4.3.7
@@ -9,7 +26,7 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner }}
     name: 🍎 macOS editor, template and export
     timeout-minutes: 240
     env:
@@ -252,7 +269,7 @@ jobs:
           path: /tmp/haxe-macos-e2e/export/Game.zip
 
   ios:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner }}
     name: 🍏 iOS template
     timeout-minutes: 120
     steps:
@@ -331,7 +348,7 @@ jobs:
           path: bin/godot_ios.zip
 
   ios-example:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner }}
     name: 🍏 iOS example compile
     needs: [macos, ios]
     timeout-minutes: 90

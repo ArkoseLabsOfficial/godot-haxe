@@ -6,12 +6,27 @@ on:
         description: "Release tag"
         required: true
         default: "haxe-latest"
+      macos_runner:
+        description: "ARM64 macOS runner label for the Apple jobs"
+        required: true
+        type: choice
+        default: "macos-26"
+        options:
+          - macos-26
+          - macos-15
+          - macos-latest
+          - xcode-27
   workflow_call:
     inputs:
       tag:
         description: "Release tag"
         required: true
         type: string
+      macos_runner:
+        description: "ARM64 macOS runner label for the Apple jobs"
+        required: false
+        type: string
+        default: "macos-26"
 
 permissions:
   contents: write
@@ -24,6 +39,8 @@ jobs:
   apple:
     name: Build the macOS and iOS templates
     uses: ./.github/workflows/haxe_apple_builds.yml
+    with:
+      macos_runner: ${{ inputs.macos_runner || 'macos-26' }}
 
   publish:
     runs-on: ubuntu-24.04
